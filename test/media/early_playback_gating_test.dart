@@ -148,7 +148,7 @@ void main() {
   });
 
   group('MediaDetailsView in_progress actions gating', () {
-    Widget buildDetails(RecordingInfo recording, List<Download> downloads) => ProviderScope(
+    Future<void> pumpDetails(WidgetTester tester, RecordingInfo recording, List<Download> downloads) => tester.pumpWidget(ProviderScope(
           retry: disableProviderRetry,
           overrides: [
             settingsProvider.overrideWith(_TestSettingsNotifier.new),
@@ -162,7 +162,7 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             home: MediaDetailsView(id: recording.id),
           ),
-        );
+        ));
 
     testWidgets('playable in_progress shows inline Play without onLongPress and keeps ready-only actions gated', (tester) async {
       final recording = RecordingInfo(id: 'rec-gating', title: 'Gating test', thumbnailUrl: 'thumb:gating');
@@ -178,7 +178,7 @@ void main() {
         updatedAt: DateTime.utc(2026, 12, 16),
       );
 
-      await tester.pumpWidget(buildDetails(recording, [playableInProgress]));
+      await pumpDetails(tester, recording, [playableInProgress]);
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
@@ -215,7 +215,7 @@ void main() {
         updatedAt: DateTime.utc(2026, 12, 16),
       );
 
-      await tester.pumpWidget(buildDetails(recording, [nonPlayable]));
+      await pumpDetails(tester, recording, [nonPlayable]);
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
