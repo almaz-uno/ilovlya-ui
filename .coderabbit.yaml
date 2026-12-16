@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: 'Be concise. Prioritize reproducible correctness, concurrency/lifecycle, platform regressions, and backward compatibility. Explain the failing scenario. Avoid cosmetic suggestions and speculative rewrites.'
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary_in_walkthrough: true
+  poem: false
+  sequence_diagrams: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Review once when a PR opens, so each push does not spend the review allowance.
+    # Ask again with `@coderabbitai review` after a behaviour change.
+    auto_incremental_review: false
+    base_branches:
+      - '^develop$'
+    ignore_usernames:
+      - 'dependabot[bot]'
+  path_filters:
+    - '!**/*.g.dart'
+    - '!lib/src/localization/app_localizations*.dart'
+    - '!pubspec.lock'
+    - '!ios/Podfile.lock'
+    - '!macos/Podfile.lock'
+    - '!specs'
+    - '!specs/**'
+    - '!assets/images/**'
+    - '!icons/**'
+    - '!android/app/src/main/res/mipmap-*/**'
+    - '!ios/Runner/Assets.xcassets/**'
+    - '!macos/Runner/Assets.xcassets/**'
+    - '!web/icons/**'
+    - '!web/favicon.png'
+    - '!windows/runner/resources/*.ico'
+    - '!linux/*.svg'
+  path_instructions:
+    - path: 'lib/src/playback_download/**'
+      instructions: >-
+        Verify HTTP Range and Content-Range offset/length handling, If-Range
+        (Last-Modified) validation on resumes, and clean restart when the
+        remote file changes. Preserve the .partial/ durability invariant: serialize
+        async RandomAccessFile I/O and flush data before atomically renaming
+        <filename>.state.json so recorded ranges are always a subset of flushed
+        bytes. Check silent-server and stall timers (connect, response, body)
+        for listener/timer leaks and hangs. Preserve iOS background suspension
+        handling: pause suspension-adjusted clocks and local endpoint when
+        backgrounded without active playback, and recover from reclaimed sockets
+        without counting suspension time as server silence.
+    - path: 'lib/src/media/**'
+      instructions: >-
+        Follow AGENTS.md. MKPlayerHandler intentionally keeps a single shared
+        app-lifetime media_kit Player and VideoController (do not suggest
+        disposing them on screen close); verify screen-level stream
+        subscriptions, timers, and audio_service/audio_session cleanup instead,
+        with explicit error handling. Handle platform differences explicitly
+        across Android, iOS, Linux, macOS, Windows, and Web instead of assuming
+        one platform's behavior; preserve headset/media-button controls,
+        seeking, playback speed, and position persistence. Never hardcode
+        user-facing strings — localize every string in both app_en.arb and
+        app_ru.arb via AppLocalizations (l10n.yaml).
+    - path: 'lib/src/{api,model,tv}/**'
+      instructions: >-
+        Follow AGENTS.md. Server and client release independently: keep API calls
+        and JSON models backward-compatible with older and newer servers (tolerate
+        missing optional or unknown fields, never break or repurpose existing
+        contracts). Generated *.g.dart files must come from full
+        `dart run build_runner build --delete-conflicting-outputs`, never manual
+        edits. Propagate and handle HTTP, auth, and parsing errors explicitly.
+    - path: '.github/workflows/**'
+      instructions: >-
+        PR workflows must run with read-only permissions and without write tokens
+        or secrets; never use pull_request_target with untrusted PR checkout or
+        execution. Pass untrusted inputs/contexts via env variables and quote
+        shell expansions instead of direct ${{ ... }} interpolation in run
+        scripts. Keep release tag checks aligned with pubspec.yaml, Flatpak
+        Flutter versions aligned with .fvmrc, and release uploads gated on
+        successful validation of the same tag/commit.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - '**/AGENTS.md'
