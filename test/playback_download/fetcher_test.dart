@@ -644,4 +644,204 @@ void main() {
     expect(Fetcher.defaultBackoff(5, true), const Duration(seconds: 1));
     expect([for (var n = 1; n <= 8; n++) Fetcher.defaultBackoff(n, false).inSeconds], [1, 2, 4, 8, 16, 30, 30, 30]);
   });
+
+  group('strong ETag and If-Range', () {
+    test('prefers strong ETag over Last-Modified in If-Range', () async {
+      up.etag = '"strong-abc123"';
+      final f = open();
+      final from = src.length ~/ 2;
+      expect(await fetcher(f).run(from), FetchOutcome.complete);
+      expect(await finish(f), src);
+      expect(f.etag, '"strong-abc123"');
+      expect(f.lastModified, up.lastModified);
+      expect(up.log.length, 2);
+      expect(up.log[1].ifRange, '"strong-abc123"', reason: 'strong ETag takes precedence over Last-Modified');
+    });
+
+    test('ignores weak ETag and falls back to Last-Modified in If-Range', () async {
+      up.etag = 'W/"weak-tag"';
+      final f = open();
+      final from = src.length ~/ 2;
+      expect(await fetcher(f).run(from), FetchOutcome.complete);
+      expect(await finish(f), src);
+      expect(f.etag, isNull);
+      expect(up.log[1].ifRange, up.lastModified);
+    });
+
+    test('resuming a legacy state.json without etag adopts strong ETag on 206 and persists it', () async {
+      // Initial partial download against an older server without ETag.
+      up.etag = null;
+      await interruptAfter(open(), 512 << 10);
+      final beforeResume = open();
+      expect(beforeResume.etag, isNull);
+      expect(beforeResume.lastModified, up.lastModified);
+      await beforeResume.close();
+
+      // Server now sends a strong ETag alongside Last-Modified.
+      up.etag = '"adopted-strong-etag"';
+      up.cutNextAfter = 256 << 10;
+      final reqBefore = up.log.length;
+      final resumed = open();
+      final fx = fetcher(resumed);
+      final run = fx.run(0);
+      while (up.log.length < reqBefore + 2) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+      // Pause mid-way to verify checkpoint persists the adopted ETag.
+      fx.stop();
+      expect(await run, FetchOutcome.stopped);
+      await resumed.close();
+
+      final resumeLogs = up.log.skip(reqBefore).toList();
+      expect(resumeLogs[0].ifRange, up.lastModified, reason: 'legacy resume starts with Last-Modified');
+      expect(resumeLogs[0].status, 206);
+      expect(resumeLogs[1].ifRange, '"adopted-strong-etag"', reason: 'subsequent request uses adopted strong ETag');
+      expect(open().etag, '"adopted-strong-etag"', reason: 'adopted ETag persisted to state.json');
+    });
+
+    test('in_progress response without Last-Modified crosses publish with preserved strong ETag seamlessly', () async {
+      up.etag = '"attempt-etag-1"';
+      up.omitLastModified = true;
+      up.cutNextAfter = 512 << 10;
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 50));
+      final run = fx.run(0);
+      while (up.log.isEmpty || up.log.first.bytes < (512 << 10)) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+      // Publish completes: server now emits Last-Modified too, keeping the same strong ETag.
+      up.omitLastModified = false;
+      up.lastModified = 'Thu, 24 Sep 2026 12:00:00 GMT';
+      expect(await run, FetchOutcome.complete);
+      expect(await finish(f), src);
+      expect(up.log.length, 2);
+      expect(up.log[1].ifRange, '"attempt-etag-1"');
+      expect(up.log[1].status, 206, reason: 'zero 200 OK restarts across publish');
+    });
+
+    test('last-byte barrier prevents truncated finalization on overflow and 200 restarts cleanly (restartOnChange=true)', () async {
+      up.etag = '"attempt-1"';
+      up.omitLastModified = true;
+      up.readableLimit = src.length - 1;
+      up.abortShortAtLimit = true;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 20))..restartOnChange = true;
+      final run = fx.run(0);
+
+      while (f.ranges.stored < src.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+      expect(f.isComplete, isFalse, reason: 'last-byte barrier withholds byte totalLength - 1');
+
+      // Upstream overflows to totalLength + 4096 and publishes with rotated ETag.
+      final larger = randomBytes(src.length + 4096, 9);
+      up.replace(larger, 'Fri, 25 Sep 2026 10:00:00 GMT', etag: '"published-rotated-2"');
+      up.omitLastModified = false;
+      up.readableLimit = null;
+      up.abortShortAtLimit = false;
+
+      expect(await run, FetchOutcome.complete);
+      expect(await finish(f), larger);
+      expect(f.etag, '"published-rotated-2"');
+      expect(up.log.any((r) => r.ifRange == '"attempt-1"' && r.status == 200), isTrue);
+    });
+
+    test('last-byte barrier prevents truncated finalization and returns fileChanged on overflow (restartOnChange=false)', () async {
+      up.etag = '"attempt-1"';
+      up.omitLastModified = true;
+      up.readableLimit = src.length - 1;
+      up.abortShortAtLimit = true;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 20))..restartOnChange = false;
+      final run = fx.run(0);
+
+      while (f.ranges.stored < src.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+      expect(f.isComplete, isFalse, reason: 'last-byte barrier withholds byte totalLength - 1');
+
+      final larger = randomBytes(src.length + 4096, 9);
+      up.replace(larger, 'Fri, 25 Sep 2026 10:00:00 GMT', etag: '"published-rotated-2"');
+      up.omitLastModified = false;
+      up.readableLimit = null;
+      up.abortShortAtLimit = false;
+
+      expect(await run, FetchOutcome.fileChanged);
+      expect(f.isCompleted, isFalse);
+    });
+  });
+
+  group('resetPosition for unattended seek recovery', () {
+    test('interrupts 503 retries at high offset, resets failure streak, and completes sequentially from byte 0', () async {
+      up.etag = '"growing-1"';
+      up.omitLastModified = true;
+      final frontier = 256 << 10;
+      up.readableLimit = frontier;
+      up.rate = 2 << 20;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 30));
+      final run = fx.run(0);
+
+      // Let the initial download store some bytes from 0.
+      while (f.ranges.stored < (128 << 10)) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+
+      // Simulate player seeking to 80% (past frontier), receiving repeated 503s.
+      final highOffset = (src.length * 4) ~/ 5;
+      fx.retarget(highOffset);
+      while (up.log.where((r) => r.status == 503).length < 5) {
+        await Future.delayed(const Duration(milliseconds: 10));
+      }
+
+      // Player detaches: switch to unattended and reset position to 0.
+      up.readableLimit = null;
+      up.rate = null;
+      fx.playerAttached = false;
+      fx.resetPosition();
+
+      expect(await run, FetchOutcome.complete);
+      expect(await finish(f), src);
+
+      // The request right after resetPosition must start at the lowest missing gap (< highOffset), not at 80%.
+      final post503 = up.log.lastWhere((r) => r.status == 206);
+      final start = int.parse(RegExp(r'^bytes=(\d+)-').firstMatch(post503.range!)![1]!);
+      expect(start, lessThan(highOffset));
+    });
+
+    test('immediately interrupts an in-flight _answerDue request at high offset without waiting for latency', () async {
+      up.etag = '"growing-2"';
+      up.omitLastModified = true;
+      up.rate = 2 << 20;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 20));
+      final run = fx.run(0);
+
+      while (f.ranges.stored < (128 << 10)) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+
+      // Simulate a slow pre-header T_wait at 80% where _answerDue would defer a normal retarget.
+      up.latency = const Duration(seconds: 5);
+      final highOffset = (src.length * 4) ~/ 5;
+      fx.retarget(highOffset);
+      while (!up.log.any((r) => r.range != null && r.range!.startsWith('bytes=$highOffset-'))) {
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+
+      final clock = Stopwatch()..start();
+      up.latency = Duration.zero;
+      up.rate = null;
+      fx.playerAttached = false;
+      fx.resetPosition();
+
+      expect(await run, FetchOutcome.complete);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 2)), reason: 'must abort in-flight request immediately, not wait 5 s');
+      expect(await finish(f), src);
+    });
+  });
 }

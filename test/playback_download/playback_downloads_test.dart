@@ -373,4 +373,51 @@ void main() {
     expect((await fetch(player, again, range: 'bytes=0-')).body, src);
     await downloads().discard('d1');
   });
+
+  test('detach after seeking ahead of an in-progress frontier resets unattended fetcher to byte 0 and completes', () async {
+    // Larger than PartialSource.minWindow (2 MiB) so a seek to 80% actually steers the fetcher.
+    final large = randomBytes(6 << 20, 7);
+    up.replace(large, up.lastModified, etag: '"in-progress-etag"');
+    up.omitLastModified = true;
+    final frontier = 256 << 10;
+    up.readableLimit = frontier;
+    up.rate = 4 << 20;
+
+    final d = download('d1');
+    final url = await downloads().open(d);
+    await fetch(player, url, range: 'bytes=0-', take: 65536);
+
+    // Simulate player seeking to 80% past the server's available frontier -> PartialSource steers Fetcher to 80%, getting 503.
+    final highOffset = (large.length * 4) ~/ 5;
+    final seekReq = player.getUrl(url).then((req) {
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=$highOffset-');
+      return req.close();
+    });
+    await until(() => up.log.any((r) => r.status == 503 && (r.range?.startsWith('bytes=$highOffset-') ?? false)));
+
+    // Player closes and detaches while the high offset is STILL past the frontier (503), but low bytes are available.
+    player.close(force: true);
+    player = HttpClient();
+    try {
+      await (await seekReq).drain<void>();
+    } on Object {
+      // Expected: closing the player aborted the pending seek request.
+    }
+
+    final logCountAtDetach = up.log.length;
+    up.readableLimit = 2 << 20; // 80% (4.8 MiB) is STILL 503; only low bytes [256 KiB, 2 MiB) are readable!
+    up.rate = null;
+    downloads().detach('d1');
+
+    // Verify the fetcher immediately recovers at the lowest missing gap (< 2 MiB) rather than staying at 80%.
+    await until(() => up.log.skip(logCountAtDetach).any((r) => r.status == 206));
+    final firstAfterDetach = up.log.skip(logCountAtDetach).firstWhere((r) => r.status == 206);
+    final start = int.parse(RegExp(r'^bytes=(\d+)-').firstMatch(firstAfterDetach.range!)![1]!);
+    expect(start, lessThan(2 << 20), reason: 'after detach, fetcher resumed from lowest missing gap: ${up.log}');
+
+    // Server finishes downloading -> unattended transfer completes to final file.
+    up.readableLimit = null;
+    await until(() => File(media('d1.mp4')).existsSync() && !downloads().owns('d1'));
+    expect(File(media('d1.mp4')).readAsBytesSync(), large);
+  });
 }

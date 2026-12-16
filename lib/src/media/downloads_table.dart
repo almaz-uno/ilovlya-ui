@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:universal_platform/universal_platform.dart';
 import '../localization/app_localizations.dart';
 import '../model/download.dart';
 import '../model/recording_info.dart';
@@ -75,10 +76,12 @@ class DownloadsTable extends ConsumerWidget {
       final iconColor = Theme.of(context).iconTheme.color?.withValues(alpha: opacity) ?? Colors.black.withValues(alpha: opacity);
       final textStyle = TextStyle(color: textColor);
 
+      final canPlay = UniversalPlatform.isWeb ? d.status == "ready" : d.isPlayable;
+
       rows.add(TableRow(children: [
         _cell(InkWell(
           onTap: () {
-            if (d.status == "ready") {
+            if (canPlay) {
               recordView(context, recording, d);
             } else if (d.status == "stale") {
               startPreparation(context, d.formatId);

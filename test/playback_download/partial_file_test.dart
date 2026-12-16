@@ -151,4 +151,77 @@ void main() {
     await pf.checkpoint();
     expect(pf.checkpointDue, isFalse);
   });
+
+  test('etag persists in state.json and reloads cleanly, omitted when null', () async {
+    final pf = open()..setLength(1000, 'lm-1', etag: '"strong-1"');
+    await pf.write(0, List.filled(200, 7));
+    await pf.checkpoint();
+
+    final raw = jsonDecode(File(pf.statePath).readAsStringSync()) as Map<String, dynamic>;
+    expect(raw['etag'], '"strong-1"');
+
+    final reloaded = open();
+    expect(reloaded.etag, '"strong-1"');
+    expect(reloaded.lastModified, 'lm-1');
+    expect(reloaded.length, 1000);
+    await reloaded.close();
+
+    // When etag is null, the key is omitted from state.json.
+    final pfNoEtag = PartialFile.open(mediaDir: media.path, downloadId: 'd2', filename: 'f2.mp4', url: _url)..setLength(500, 'lm-2');
+    await pfNoEtag.write(0, List.filled(100, 3));
+    await pfNoEtag.checkpoint();
+    final rawNoEtag = jsonDecode(File(pfNoEtag.statePath).readAsStringSync()) as Map<String, dynamic>;
+    expect(rawNoEtag.containsKey('etag'), isFalse);
+    await pfNoEtag.close();
+  });
+
+  test('loads legacy state.json without etag and persists adopted etag on checkpoint', () async {
+    final pf = open()..setLength(1000, 'lm-legacy');
+    await pf.write(0, List.filled(300, 9));
+    await pf.close();
+
+    // Write a legacy state.json with no "etag" key at all.
+    File(pf.statePath).writeAsStringSync(jsonEncode({
+      'version': PartialFile.stateVersion,
+      'download_id': 'd1',
+      'url': _url,
+      'length': 1000,
+      'last_modified': 'lm-legacy',
+      'ranges': [
+        [0, 300],
+      ],
+    }));
+
+    final resumed = open();
+    expect(resumed.length, 1000);
+    expect(resumed.lastModified, 'lm-legacy');
+    expect(resumed.etag, isNull);
+    expect(resumed.ranges.intervals, [(0, 300)]);
+
+    resumed.setEtag('"adopted-etag"');
+    await resumed.checkpoint();
+    expect(open().etag, '"adopted-etag"');
+    await resumed.close();
+  });
+
+  test('restart replaces length, lastModified, and etag', () async {
+    final pf = open()..setLength(1000, 'lm-1', etag: '"etag-1"');
+    await pf.write(0, List.filled(200, 1));
+    await pf.checkpoint();
+
+    await pf.restart(2000, lastModified: 'lm-2', etag: '"etag-2"');
+    expect(pf.length, 2000);
+    expect(pf.lastModified, 'lm-2');
+    expect(pf.etag, '"etag-2"');
+    expect(pf.ranges.isEmpty, isTrue);
+
+    await pf.write(0, List.filled(100, 2));
+    await pf.checkpoint();
+    final reopened = open();
+    expect(reopened.length, 2000);
+    expect(reopened.lastModified, 'lm-2');
+    expect(reopened.etag, '"etag-2"');
+    await pf.close();
+    await reopened.close();
+  });
 }

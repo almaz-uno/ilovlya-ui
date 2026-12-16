@@ -199,6 +199,7 @@ class Fetcher {
   int _requests = 0;
   int _attempts = 0;
   int _lastFailedAttempt = 0;
+  int _failures = 0;
 
   Fetcher(
       {required this.file,
@@ -346,7 +347,7 @@ class Fetcher {
     _pinAt = null;
     _flowingSince = null;
     _arrivals.clear();
-    var failures = 0;
+    _failures = 0;
     try {
       while (!_stopped) {
         // A retarget of the transfer's own — a resume, the index at the end — goes first; one that waits keeps waiting.
@@ -376,19 +377,19 @@ class Fetcher {
         switch (result) {
           case _Attempt.done:
           case _Attempt.restarted:
-            failures = 0;
+            _failures = 0;
             _quietSince = null;
           case _Attempt.interrupted:
             break;
           case _Attempt.failed:
             _reconnectingSince = null;
             _lastFailedAttempt = _attempts;
-            failures++;
+            _failures++;
             _failingSince ??= _silentSince ?? _now();
             _quietSince = null;
             _troubleSince ??= _failingSince;
-            if (!playerAttached && failures >= maxFailuresUnattended) return FetchOutcome.failed;
-            await _sleepUnlessInterrupted(_backoff(failures, readerWaiting));
+            if (!playerAttached && _failures >= maxFailuresUnattended) return FetchOutcome.failed;
+            await _sleepUnlessInterrupted(_backoff(_failures, readerWaiting));
           case _Attempt.fileChanged:
             return FetchOutcome.fileChanged;
           case _Attempt.noLength:
@@ -486,6 +487,34 @@ class Fetcher {
     _leave();
   }
 
+  /// Resets the transfer back to the lowest missing gap from byte 0 (e.g. when a player detaches after seeking ahead
+  /// of an in-progress server download's available frontier). Immediately interrupts any in-flight or deferred
+  /// (`_answerDue`) request that is not already filling from the lowest gap, resets the unattended failure streak, and
+  /// wakes the fetcher.
+  void resetPosition() {
+    if (!_running || _stopped) return;
+    _failures = 0;
+    _deferredTo = null;
+    _deferredTimer?.cancel();
+    _deferredTimer = null;
+    _pinNext = false;
+    _pinned = false;
+
+    final length = file.length;
+    final lowestStart = length == null ? 0 : file.ranges.nextGap(0, length)?.$1;
+    if (lowestStart == null) return;
+
+    final alreadyAtLowest = _retargetTo == null &&
+        _failingSince == null &&
+        (_position == lowestStart || (length != null && file.ranges.end(_position) == lowestStart));
+    if (!alreadyAtLowest) {
+      _cutUnanswered = false;
+      _quietSince = null;
+      _interrupt(0);
+    }
+    _wakeUp();
+  }
+
   /// Ends the run as soon as the request in flight is aborted.
   void stop() {
     _stopped = true;
@@ -571,8 +600,8 @@ class Fetcher {
       }
       _requests++;
       request.headers.set(HttpHeaders.rangeHeader, end == null ? 'bytes=$start-' : 'bytes=$start-${end - 1}');
-      final lastModified = file.lastModified;
-      if (lastModified != null) request.headers.set(HttpHeaders.ifRangeHeader, lastModified);
+      final ifRange = file.etag ?? file.lastModified;
+      if (ifRange != null) request.headers.set(HttpHeaders.ifRangeHeader, ifRange);
       if (authorization != null) request.headers.set(HttpHeaders.authorizationHeader, authorization!);
       response = await request.close().timeout(_answerWait());
     } on Object catch (e) {
@@ -586,12 +615,17 @@ class Fetcher {
     }
 
     _awaitingAnswer = false;
+    if (_interrupted) {
+      await _abandon(response);
+      return _Attempt.interrupted;
+    }
     _cutUnanswered = false;
     _sinceAnswer
       ..reset()
       ..start();
     // A body that is not taken is abandoned, not drained: it can be the whole file.
     final lastModified = response.headers.value(HttpHeaders.lastModifiedHeader);
+    final etag = _parseStrongEtag(response.headers.value(HttpHeaders.etagHeader));
     int offset;
     switch (response.statusCode) {
       case HttpStatus.partialContent:
@@ -606,13 +640,15 @@ class Fetcher {
           return _Attempt.noLength;
         }
         if (file.length == null) {
-          file.setLength(range.total!, lastModified);
-        } else if (file.length != range.total) {
+          file.setLength(range.total!, lastModified, etag: etag);
+        } else if (file.length != range.total || (file.etag != null && etag != null && file.etag != etag)) {
           await _abandon(response);
           if (!restartOnChange) return _Attempt.fileChanged;
-          await file.restart(range.total!, lastModified);
+          await file.restart(range.total!, lastModified: lastModified, etag: etag);
           _answered();
           return _Attempt.restarted;
+        } else if (file.etag == null && etag != null) {
+          file.setEtag(etag);
         }
         offset = start;
       case HttpStatus.ok:
@@ -623,10 +659,10 @@ class Fetcher {
           return _Attempt.noLength;
         }
         if (file.length == null) {
-          file.setLength(response.contentLength, lastModified);
+          file.setLength(response.contentLength, lastModified, etag: etag);
         } else if (restartOnChange) {
           // Nothing stored was served yet, so the new file simply replaces it, starting with this very body.
-          await file.restart(response.contentLength, lastModified);
+          await file.restart(response.contentLength, lastModified: lastModified, etag: etag);
         } else {
           await _abandon(response);
           return _Attempt.fileChanged;
@@ -635,6 +671,7 @@ class Fetcher {
       default:
         AppLoggers.download.w('Playback download got ${response.statusCode} for [$start, ${end ?? ''})');
         await _drain(response);
+        if (_interrupted) return _Attempt.interrupted;
         return _Attempt.failed;
     }
 
@@ -812,6 +849,15 @@ class Fetcher {
     } on Object {
       // Nothing to keep from an answer that is being thrown away.
     }
+  }
+
+  /// Returns [raw] trimmed iff it is a single strong HTTP entity-tag (`"..."`, never weak `W/`).
+  static String? _parseStrongEtag(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) return null;
+    if (trimmed.indexOf('"', 1) != trimmed.length - 1) return null;
+    return trimmed;
   }
 
   /// Closes the connection without reading the body: cancelling the subscription is what stops one that is arriving.

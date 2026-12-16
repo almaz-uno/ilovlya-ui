@@ -55,6 +55,7 @@ class PartialSource implements EndpointSource {
   /// again.
   bool _passingThrough = false;
   bool _writeFailed = false;
+  bool _disposed = false;
   Future<void>? _run;
   int _readers = 0;
   int? _steeredTo;
@@ -113,7 +114,7 @@ class PartialSource implements EndpointSource {
 
   /// Starts the transfer at [from], unless it is running, finished or impossible.
   void resume(int from) {
-    if (_run != null || _discarding != null || _passingThrough || _state == SourceState.complete || _state == SourceState.gone || _state == SourceState.passThrough) {
+    if (_disposed || _run != null || _discarding != null || _passingThrough || _state == SourceState.complete || _state == SourceState.gone || _state == SourceState.passThrough) {
       return;
     }
     _setState(SourceState.running);
@@ -131,6 +132,13 @@ class PartialSource implements EndpointSource {
     _pauses++;
     fetcher.stop();
     await _run;
+  }
+
+  /// Resets the unattended transfer target back to the lowest missing gap from byte 0 (e.g. when the player detaches
+  /// after seeking past an in-progress server download's available frontier).
+  void resetPosition() {
+    _steeredTo = null;
+    if (isRunning) fetcher.resetPosition();
   }
 
   /// The pauses so far: a reader takes the count as it comes, and steers the transfer only while it stays the same.
@@ -168,6 +176,7 @@ class PartialSource implements EndpointSource {
 
   /// Stops the transfer, waits for it to settle, and releases the connection. What was stored stays on disk.
   Future<void> dispose() async {
+    _disposed = true;
     fetcher.stop();
     await _run;
     await _lengthWatch?.cancel();
@@ -291,6 +300,7 @@ class PartialSource implements EndpointSource {
         _readerRounds++;
         final gone = _goneReason ?? _discarding;
         if (gone != null) throw SourceGone(gone);
+        if (_disposed) throw const SourceGone('disposed');
         if (_confirmed) {
           final end = file.ranges.end(offset);
           if (end > offset) return end - offset;

@@ -27,6 +27,9 @@ Download _$DownloadFromJson(Map<String, dynamic> json) => Download(
   size: (json['size'] as num?)?.toInt() ?? 0,
   status: json['status'] as String? ?? "",
   progress: json['progress'] as String? ?? "",
+  playable: json['playable'] as bool? ?? false,
+  availableBytes: (json['available_bytes'] as num?)?.toInt(),
+  expectedSize: (json['expected_size'] as num?)?.toInt(),
 );
 
 Map<String, dynamic> _$DownloadToJson(Download instance) => <String, dynamic>{
@@ -46,4 +49,7 @@ Map<String, dynamic> _$DownloadToJson(Download instance) => <String, dynamic>{
   'size': instance.size,
   'status': instance.status,
   'progress': instance.progress,
+  'playable': instance.playable,
+  'available_bytes': instance.availableBytes,
+  'expected_size': instance.expectedSize,
 };

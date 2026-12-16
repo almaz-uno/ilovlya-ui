@@ -338,7 +338,7 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
       try {
         final url = widget.source == null ? widget.download.fullPathMedia ?? widget.download.url : (await downloads.open(widget.download)).toString();
         if (!mounted || !_interrupted) return;
-        await MKPlayerHandler.openMedia(url, play: false);
+        await MKPlayerHandler.openMedia(url, play: false, inProgress: widget.download.status == 'in_progress');
       } catch (e, s) {
         AppLoggers.player.w('Reopening ${widget.recording.id} failed (attempt $_reopenAttempts)', error: e, stackTrace: s);
       }

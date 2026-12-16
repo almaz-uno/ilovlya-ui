@@ -22,6 +22,10 @@ class Download {
   int size;
   String status;
   String progress;
+  @JsonKey(defaultValue: false)
+  bool playable;
+  int? availableBytes;
+  int? expectedSize;
   @JsonKey(includeFromJson: false, includeToJson: false)
   String? fullPathMedia;
 
@@ -43,7 +47,14 @@ class Download {
     this.size = 0,
     this.status = "",
     this.progress = "",
+    this.playable = false,
+    this.availableBytes,
+    this.expectedSize,
   });
+
+  /// Whether the server can serve this download's content now — either published (`ready`) or an eligible
+  /// `in_progress` download.
+  bool get isPlayable => status == 'ready' || playable;
 
   static final re = RegExp(r'\d+\.{0,1}\d+');
   static const splitter = LineSplitter();

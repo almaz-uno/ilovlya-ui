@@ -75,6 +75,36 @@ const _playMpvIcon = Icon(Icons.play_circle);
 //const _ffmpeg = "/app/bin/ffmpeg";
 const _mpvPlayer = "/app/bin/mpv";
 
+/// Picks the most appropriate downloads for a recording, keeping [ready] strictly `status == "ready"` so TV Cast and
+/// explicit background downloads never receive an `in_progress` download, while exposing eligible early-playable
+/// `in_progress` downloads in [playable].
+@visibleForTesting
+(Download? local, Download? ready, Download? playable, Download? stale) findAppropriateDownloads(List<Download> downloads) {
+  Download? local;
+  Download? ready;
+  Download? playable;
+  Download? stale;
+  for (var d in downloads) {
+    if (d.updatedAt == null) {
+      continue;
+    }
+    if ((local == null || d.size > local.size) && d.fullPathMedia != null) {
+      local = d;
+    }
+    if ((ready == null || d.updatedAt!.isAfter(ready.updatedAt!)) && d.status == "ready") {
+      ready = d;
+    }
+    if ((playable == null || d.updatedAt!.isAfter(playable.updatedAt!)) && d.status == "in_progress" && d.playable) {
+      playable = d;
+    }
+    if ((stale == null || d.updatedAt!.isAfter(stale.updatedAt!)) && d.status == "stale") {
+      stale = d;
+    }
+  }
+
+  return (local, ready, playable, stale);
+}
+
 class MediaDetailsView extends ConsumerStatefulWidget {
   const MediaDetailsView({
     super.key,
@@ -542,27 +572,8 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     );
   }
 
-  (Download? local, Download? ready, Download? stale) _findAppropriateDownloads(List<Download> downloads) {
-    Download? local;
-    Download? ready;
-    Download? stale;
-    for (var d in downloads) {
-      if (d.updatedAt == null) {
-        continue;
-      }
-      if ((local == null || d.size > local.size) && d.fullPathMedia != null) {
-        local = d;
-      }
-      if ((ready == null || d.updatedAt!.isAfter(ready.updatedAt!)) && d.status == "ready") {
-        ready = d;
-      }
-      if ((stale == null || d.updatedAt!.isAfter(stale.updatedAt!)) && d.status == "stale") {
-        stale = d;
-      }
-    }
-
-    return (local, ready, stale);
-  }
+  (Download? local, Download? ready, Download? playable, Download? stale) _findAppropriateDownloads(List<Download> downloads) =>
+      findAppropriateDownloads(downloads);
 
   Future<void> _pullRefresh() async {
     if (!mounted) return;
@@ -588,7 +599,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   /// so pairing is asked for only when none is live.
   Future<void> _castToTv(RecordingInfo recording) async {
     final downloads = ref.read(downloadsProvider(recording.id)).value;
-    final (_, ready, _) = _findAppropriateDownloads(downloads ?? <Download>[]);
+    final (_, ready, _, _) = _findAppropriateDownloads(downloads ?? <Download>[]);
 
     if (ready == null) {
       if (mounted) {
@@ -874,7 +885,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
           if (!UniversalPlatform.isWeb && recording.hasValue) {
             final downloads = ref.read(downloadsProvider(widget.id));
             if (downloads.hasValue && downloads.requireValue.isNotEmpty) {
-              final (_, ready, stale) = _findAppropriateDownloads(downloads.requireValue);
+              final (_, ready, _, stale) = _findAppropriateDownloads(downloads.requireValue);
               if (ready != null && ready.fullPathMedia == null) {
                 downloadFile(context, ready);
               } else if (stale != null) {
@@ -1094,13 +1105,15 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
 
   /// Play on this device, or — while casting — play or pause the television.
   void _play(BuildContext context, RecordingInfo recording, AsyncValue<List<Download>> downloads) {
-    var (local, ready, stale) = downloads.hasValue ? _findAppropriateDownloads(downloads.requireValue) : (null, null, null);
+    var (local, ready, playable, stale) = downloads.hasValue ? _findAppropriateDownloads(downloads.requireValue) : (null, null, null, null);
     if (_castSessionId != null) {
       _castPlayPause(ready);
     } else if (local != null) {
       _recordView(context, recording, local);
     } else if (ready != null) {
       _recordView(context, recording, ready);
+    } else if (!UniversalPlatform.isWeb && playable != null) {
+      _recordView(context, recording, playable);
     } else if (stale != null) {
       _startPreparation(context, stale.formatId);
     }
@@ -1368,6 +1381,17 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
         ));
       case "in_progress":
         actions.add(Center(child: CircularProgressIndicator(value: d.progressByLastLine())));
+        if (!UniversalPlatform.isWeb && d.playable) {
+          actions.add(
+            IconButton(
+              onPressed: () {
+                _recordView(context, recording, d);
+              },
+              tooltip: AppLocalizations.of(context)!.openMediaKit,
+              icon: const Icon(Icons.play_arrow),
+            ),
+          );
+        }
       case "ready":
         // Показываем play для серверного файла всегда
         actions.add(
