@@ -895,23 +895,25 @@ void main() {
       up.readableLimit = limit;
 
       final f = open();
-      final fx = fetcher(f, backoff: const Duration(milliseconds: 5))..playerAttached = false;
-      final run = fx.run(0);
+      final backoffFailures = <int>[];
+      final fx = Fetcher(
+        file: f,
+        url: up.url,
+        backoff: (failures, _) {
+          backoffFailures.add(failures);
+          limit = min(limit + chunkSize, src.length);
+          up.readableLimit = limit == src.length ? null : limit;
+          return Duration.zero;
+        },
+      )..playerAttached = false;
+      fetchers.add(fx);
 
-      var abortedChunks = 0;
-      while (limit < src.length) {
-        while (f.ranges.stored < limit || fx.failingFor == null) {
-          await Future.delayed(const Duration(milliseconds: 5));
-        }
-        abortedChunks++;
-        limit = min(limit + chunkSize, src.length);
-        up.readableLimit = limit == src.length ? null : limit;
-      }
-
-      expect(await run, FetchOutcome.complete);
-      expect(abortedChunks, chunks - 1);
-      expect(abortedChunks, greaterThan(Fetcher.maxFailuresUnattended));
+      expect(await fx.run(0), FetchOutcome.complete);
+      expect(backoffFailures.length, chunks - 1);
+      expect(backoffFailures.length, greaterThan(Fetcher.maxFailuresUnattended));
+      expect(backoffFailures, everyElement(1), reason: 'chunks >= minProgress keep failure backoff at 1');
       expect(up.log.where((r) => r.status == 206).length, chunks);
+      expect(up.log.where((r) => r.status == 503), isEmpty);
       expect(await finish(f), src);
     });
 
@@ -938,21 +940,24 @@ void main() {
       up.readableLimit = limit;
 
       final f = open();
-      final fx = fetcher(f, backoff: const Duration(milliseconds: 2))..playerAttached = false;
-      var done = false;
-      final run = fx.run(0).whenComplete(() => done = true);
-
-      while (!done) {
-        if (f.ranges.stored >= limit && fx.failingFor != null) {
+      final backoffFailures = <int>[];
+      final fx = Fetcher(
+        file: f,
+        url: up.url,
+        backoff: (failures, _) {
+          backoffFailures.add(failures);
           limit++;
           up.readableLimit = limit;
-        }
-        await Future.delayed(const Duration(milliseconds: 1));
-      }
+          return Duration.zero;
+        },
+      )..playerAttached = false;
+      fetchers.add(fx);
 
-      expect(await run, FetchOutcome.failed);
+      expect(await fx.run(0), FetchOutcome.failed);
       expect(f.ranges.stored, Fetcher.maxTrickleFailuresUnattended);
+      expect(backoffFailures, [for (var i = 1; i < Fetcher.maxTrickleFailuresUnattended; i++) i]);
       expect(up.log.where((r) => r.status == 206).length, Fetcher.maxTrickleFailuresUnattended);
+      expect(up.log.where((r) => r.status == 503), isEmpty);
     });
   });
 }

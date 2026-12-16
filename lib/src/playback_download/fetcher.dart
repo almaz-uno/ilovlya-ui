@@ -412,7 +412,8 @@ class Fetcher {
             if (!playerAttached && (_failures >= maxFailuresUnattended || _trickleFailures >= maxTrickleFailuresUnattended)) {
               return FetchOutcome.failed;
             }
-            await _sleepUnlessInterrupted(_backoff(_failures == 0 ? 1 : _failures, readerWaiting));
+            final backoffFailures = max(_failures, _trickleFailures);
+            await _sleepUnlessInterrupted(_backoff(backoffFailures == 0 ? 1 : backoffFailures, readerWaiting));
           case _Attempt.fileChanged:
             return FetchOutcome.fileChanged;
           case _Attempt.noLength:
