@@ -668,6 +668,29 @@ void main() {
       expect(up.log[1].ifRange, up.lastModified);
     });
 
+    test('rejects malformed, unquoted, multi-tag, and lowercase-weak ETags, and trims padded strong ETags', () async {
+      var i = 0;
+      for (final invalid in ['unquoted', '"a", "b"', 'w/"weak"', '"', '']) {
+        up.log.clear();
+        up.etag = invalid;
+        final f = open('inv-${i++}');
+        final from = src.length ~/ 2;
+        expect(await fetcher(f).run(from), FetchOutcome.complete, reason: 'invalid ETag: $invalid');
+        expect(await finish(f), src);
+        expect(f.etag, isNull, reason: 'must reject invalid ETag: $invalid');
+        expect(up.log[1].ifRange, up.lastModified, reason: 'must fall back to Last-Modified for: $invalid');
+      }
+
+      up.log.clear();
+      up.etag = '  "strong-trimmed"  ';
+      final f = open('trimmed');
+      final from = src.length ~/ 2;
+      expect(await fetcher(f).run(from), FetchOutcome.complete);
+      expect(await finish(f), src);
+      expect(f.etag, '"strong-trimmed"');
+      expect(up.log[1].ifRange, '"strong-trimmed"');
+    });
+
     test('resuming a legacy state.json without etag adopts strong ETag on 206 and persists it', () async {
       // Initial partial download against an older server without ETag.
       up.etag = null;

@@ -185,7 +185,8 @@ class Upstream {
     bool ifRangeMatches() {
       if (ifRange == null) return true;
       if (ifRange.startsWith('"') || ifRange.startsWith('W/')) {
-        return currentEtag != null && !currentEtag.startsWith('W/') && ifRange == currentEtag;
+        final trimmed = currentEtag?.trim();
+        return trimmed != null && !trimmed.startsWith('W/') && ifRange == trimmed;
       }
       return !omitLastModified && ifRange == lastModified;
     }

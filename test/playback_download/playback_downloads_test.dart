@@ -420,4 +420,71 @@ void main() {
     await until(() => File(media('d1.mp4')).existsSync() && !downloads().owns('d1'));
     expect(File(media('d1.mp4')).readAsBytesSync(), large);
   });
+
+  test('detach while player seek request at high offset is still open does not re-steer fetcher back to high offset', () async {
+    // Regression test for the 400 ms deferred player.stop() window after RecordingViewMediaKitHandler.deactivate()
+    // calls detach(): an open pre-detach reader (and any follow-up range request from the dying player) must never
+    // steer the unattended transfer back to the unreachable high offset.
+    final large = randomBytes(6 << 20, 11);
+    up.replace(large, up.lastModified, etag: '"in-progress-etag-2"');
+    up.omitLastModified = true;
+    final frontier = 256 << 10;
+    up.readableLimit = frontier;
+    up.rate = 4 << 20;
+
+    final d = download('d1');
+    final url = await downloads().open(d);
+    await fetch(player, url, range: 'bytes=0-', take: 65536);
+
+    final highOffset = (large.length * 4) ~/ 5;
+    final seekReq = player.getUrl(url).then((req) {
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=$highOffset-');
+      return req.close();
+    });
+    await until(() => up.log.any((r) => r.status == 503 && (r.range?.startsWith('bytes=$highOffset-') ?? false)));
+
+    // Detach BEFORE closing the player's open seekReq (simulating deactivate() -> 400 ms deferred player.stop()).
+    final logCountAtDetach = up.log.length;
+    up.readableLimit = 2 << 20; // Low bytes [256 KiB, 2 MiB) are readable; 80% (4.8 MiB) is still 503.
+    up.rate = 2 << 20; // Pace delivery so low-offset chunks flow across the >300 ms observation window.
+    downloads().detach('d1');
+
+    // Also simulate a late follow-up high-offset request from the dying player while detached.
+    final latePlayer = HttpClient();
+    final lateReq = latePlayer.getUrl(url).then((req) {
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=$highOffset-');
+      return req.close();
+    });
+
+    // Low-offset 206 chunks flow while both high-offset player sockets remain open for >350 ms.
+    await until(() => up.log.skip(logCountAtDetach).any((r) => r.status == 206));
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+
+    final postDetachLogs = up.log.skip(logCountAtDetach).toList();
+    expect(
+      postDetachLogs.where((r) => r.range != null && r.range!.startsWith('bytes=$highOffset-')),
+      isEmpty,
+      reason: 'open/late player readers after detach must never re-steer fetcher back to $highOffset: $postDetachLogs',
+    );
+    final firstAfterDetach = postDetachLogs.firstWhere((r) => r.status == 206);
+    final start = int.parse(RegExp(r'^bytes=(\d+)-').firstMatch(firstAfterDetach.range!)![1]!);
+    expect(start, lessThan(2 << 20), reason: 'fetcher must resume from lowest missing gap: $postDetachLogs');
+
+    // Now the 400 ms deferred player.stop() closes the player sockets and the server finishes downloading.
+    player.close(force: true);
+    player = HttpClient();
+    latePlayer.close(force: true);
+    for (final pending in [seekReq, lateReq]) {
+      try {
+        await (await pending).drain<void>();
+      } on Object {
+        // Expected when closing the player sockets.
+      }
+    }
+
+    up.readableLimit = null;
+    up.rate = null;
+    await until(() => File(media('d1.mp4')).existsSync() && !downloads().owns('d1'));
+    expect(File(media('d1.mp4')).readAsBytesSync(), large);
+  });
 }

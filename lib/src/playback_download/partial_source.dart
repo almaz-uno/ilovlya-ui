@@ -135,8 +135,10 @@ class PartialSource implements EndpointSource {
   }
 
   /// Resets the unattended transfer target back to the lowest missing gap from byte 0 (e.g. when the player detaches
-  /// after seeking past an in-progress server download's available frontier).
+  /// after seeking past an in-progress server download's available frontier). Increments [_pauses] so any departing
+  /// reader still open during the player's deferred stop cannot steer the transfer back to its old offset.
   void resetPosition() {
+    _pauses++;
     _steeredTo = null;
     if (isRunning) fetcher.resetPosition();
   }
@@ -397,6 +399,7 @@ class PartialSource implements EndpointSource {
   }
 
   void _steer(int offset) {
+    if (!fetcher.playerAttached) return;
     if (_run == null) {
       _steeredTo = offset;
       resume(offset);
