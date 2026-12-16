@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -323,6 +324,19 @@ void main() {
     expect(up.log[1].bytes, 240962);
     expect(up.log[2].range, endsWith('-${moovAt - 1}'));
     expect(up.bytesServed - src.length, lessThan(256 << 10), reason: 'served ${up.bytesServed} for ${src.length}');
+  });
+
+  test('a detached fetcher does not retarget to a trailing moov tail', () async {
+    src = m4aWithTrailingMoov(mdat: 4 << 20, moov: 240962);
+    up.data = src;
+    up.rate = 4 << 20;
+    final f = open();
+    final fx = fetcher(f)..playerAttached = false;
+    expect(await fx.run(0), FetchOutcome.complete);
+    expect(await finish(f), src);
+    expect(up.log.length, 1, reason: 'detached download must stay sequential without tail prefetch: ${up.log}');
+    expect(up.log.single.range, 'bytes=0-');
+    expect(up.bytesServed, src.length);
   });
 
   test('a retarget while the index at the end is fetched waits for it, whatever its size', () async {
@@ -865,6 +879,80 @@ void main() {
       expect(await run, FetchOutcome.complete);
       expect(clock.elapsed, lessThan(const Duration(seconds: 2)), reason: 'must abort in-flight request immediately, not wait 5 s');
       expect(await finish(f), src);
+    });
+  });
+
+  group('unattended failure budget on forward byte progress', () {
+    test('completes across more than maxFailuresUnattended short-body frontier aborts when bytes advance', () async {
+      const chunkSize = 256 << 10;
+      const chunks = Fetcher.maxFailuresUnattended + 4;
+      src = randomBytes(chunkSize * chunks);
+      up.data = src;
+      up.etag = '"growing-unattended"';
+      up.omitLastModified = true;
+      up.abortShortAtLimit = true;
+      var limit = chunkSize;
+      up.readableLimit = limit;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 5))..playerAttached = false;
+      final run = fx.run(0);
+
+      var abortedChunks = 0;
+      while (limit < src.length) {
+        while (f.ranges.stored < limit || fx.failingFor == null) {
+          await Future.delayed(const Duration(milliseconds: 5));
+        }
+        abortedChunks++;
+        limit = min(limit + chunkSize, src.length);
+        up.readableLimit = limit == src.length ? null : limit;
+      }
+
+      expect(await run, FetchOutcome.complete);
+      expect(abortedChunks, chunks - 1);
+      expect(abortedChunks, greaterThan(Fetcher.maxFailuresUnattended));
+      expect(up.log.where((r) => r.status == 206).length, chunks);
+      expect(await finish(f), src);
+    });
+
+    test('consecutive zero-progress failures after partial progress still stop at maxFailuresUnattended', () async {
+      const chunkSize = 256 << 10;
+      up.etag = '"stalled-after-chunk"';
+      up.omitLastModified = true;
+      up.readableLimit = chunkSize;
+      up.abortShortAtLimit = true;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 5))..playerAttached = false;
+      expect(await fx.run(0), FetchOutcome.failed);
+      expect(f.ranges.stored, chunkSize);
+      expect(up.log.where((r) => r.status == 206).length, 1);
+      expect(up.log.where((r) => r.status == 503).length, Fetcher.maxFailuresUnattended);
+    });
+
+    test('a 1-byte trickle loop in unattended mode stops at maxTrickleFailuresUnattended', () async {
+      up.etag = '"trickle-1b"';
+      up.omitLastModified = true;
+      up.abortShortAtLimit = true;
+      var limit = 1;
+      up.readableLimit = limit;
+
+      final f = open();
+      final fx = fetcher(f, backoff: const Duration(milliseconds: 2))..playerAttached = false;
+      var done = false;
+      final run = fx.run(0).whenComplete(() => done = true);
+
+      while (!done) {
+        if (f.ranges.stored >= limit && fx.failingFor != null) {
+          limit++;
+          up.readableLimit = limit;
+        }
+        await Future.delayed(const Duration(milliseconds: 1));
+      }
+
+      expect(await run, FetchOutcome.failed);
+      expect(f.ranges.stored, Fetcher.maxTrickleFailuresUnattended);
+      expect(up.log.where((r) => r.status == 206).length, Fetcher.maxTrickleFailuresUnattended);
     });
   });
 }

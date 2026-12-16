@@ -41,8 +41,12 @@ enum FetchOutcome {
 /// transfer back and forth on every poll, each request storing what one round trip brings (ilovlya-ui#176). For the
 /// same reason an MP4 whose `moov` follows `mdat` has its end fetched as soon as the first bytes show it.
 class Fetcher {
-  /// Failures in a row after which a fetcher no player is attached to gives up.
+  /// Consecutive zero-progress failures after which a fetcher no player is attached to gives up.
   static const maxFailuresUnattended = 8;
+
+  /// Consecutive failed attempts with forward progress that together stay below [minProgress] bytes after which an
+  /// unattended fetcher gives up, guarding against 1-byte trickle loops while letting slowly growing files finish.
+  static const maxTrickleFailuresUnattended = 64;
 
   /// Weight of the newest one-second window in [rate].
   static const rateAlpha = 0.3;
@@ -200,6 +204,9 @@ class Fetcher {
   int _attempts = 0;
   int _lastFailedAttempt = 0;
   int _failures = 0;
+  int _trickleFailures = 0;
+  int _trickleBytes = 0;
+  int _attemptWritten = 0;
 
   Fetcher(
       {required this.file,
@@ -348,6 +355,8 @@ class Fetcher {
     _flowingSince = null;
     _arrivals.clear();
     _failures = 0;
+    _trickleFailures = 0;
+    _trickleBytes = 0;
     try {
       while (!_stopped) {
         // A retarget of the transfer's own — a resume, the index at the end — goes first; one that waits keeps waiting.
@@ -378,18 +387,32 @@ class Fetcher {
           case _Attempt.done:
           case _Attempt.restarted:
             _failures = 0;
+            _trickleFailures = 0;
+            _trickleBytes = 0;
             _quietSince = null;
           case _Attempt.interrupted:
             break;
           case _Attempt.failed:
             _reconnectingSince = null;
             _lastFailedAttempt = _attempts;
-            _failures++;
+            if (_attemptWritten > 0) {
+              _failures = 0;
+              _trickleBytes += _attemptWritten;
+              _trickleFailures++;
+              if (_trickleBytes >= minProgress) {
+                _trickleBytes = 0;
+                _trickleFailures = 0;
+              }
+            } else {
+              _failures++;
+            }
             _failingSince ??= _silentSince ?? _now();
             _quietSince = null;
             _troubleSince ??= _failingSince;
-            if (!playerAttached && _failures >= maxFailuresUnattended) return FetchOutcome.failed;
-            await _sleepUnlessInterrupted(_backoff(_failures, readerWaiting));
+            if (!playerAttached && (_failures >= maxFailuresUnattended || _trickleFailures >= maxTrickleFailuresUnattended)) {
+              return FetchOutcome.failed;
+            }
+            await _sleepUnlessInterrupted(_backoff(_failures == 0 ? 1 : _failures, readerWaiting));
           case _Attempt.fileChanged:
             return FetchOutcome.fileChanged;
           case _Attempt.noLength:
@@ -494,6 +517,8 @@ class Fetcher {
   void resetPosition() {
     if (!_running || _stopped) return;
     _failures = 0;
+    _trickleFailures = 0;
+    _trickleBytes = 0;
     _deferredTo = null;
     _deferredTimer?.cancel();
     _deferredTimer = null;
@@ -568,6 +593,7 @@ class Fetcher {
 
   Future<_Attempt> _fetchGap(int start, int? end) async {
     _attempts++;
+    _attemptWritten = 0;
     _silentSince = null;
     _quietSince ??= _now();
     _request = null;
@@ -696,11 +722,13 @@ class Fetcher {
         // Leaving the loop cancels the subscription, which closes the connection; `abort` alone does not stop a body
         // that is already arriving.
         if (_interrupted) break;
+        final storedBefore = file.ranges.stored;
         try {
           await file.write(offset, chunk);
         } on FileSystemException catch (e) {
           return _cannotWrite(file.dataPath, e);
         }
+        _attemptWritten += file.ranges.stored - storedBefore;
         offset += chunk.length;
         if (!pinChecked) pinChecked = await _checkPin(offset);
         _position = offset;
@@ -772,7 +800,7 @@ class Fetcher {
         // A retarget already made — the player reading elsewhere, likely the index itself — is left alone, and the look
         // is not repeated: the player knows where to read now. One that waits for the request in flight is not made yet:
         // the index goes first, and that retarget right after it.
-        if (missing && length - at <= maxTrailingMoov && _position < at && !_interrupted) {
+        if (playerAttached && missing && length - at <= maxTrailingMoov && _position < at && !_interrupted) {
           AppLoggers.download.i('Playback download of ${file.downloadId}: moov at $at of $length follows mdat, fetching it first');
           _pinAt = at;
           _pinNext = true;

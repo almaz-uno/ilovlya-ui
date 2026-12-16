@@ -47,10 +47,13 @@ class PartialFile {
   Future<void> _writes = Future.value();
   Future<void> _reads = Future.value();
   int _uncheckpointed = 0;
-  bool _metadataDirty = false;
+  int _metadataVersion = 0;
+  int _persistedMetadataVersion = 0;
   DateTime _lastCheckpoint = DateTime.now();
   bool _completed = false;
   bool _closed = false;
+
+  bool get _metadataDirty => _metadataVersion != _persistedMetadataVersion;
 
   PartialFile._(
     this.downloadId,
@@ -161,7 +164,7 @@ class PartialFile {
   void setEtag(String? etag) {
     if (_etag == etag) return;
     _etag = etag;
-    _metadataDirty = true;
+    _metadataVersion++;
   }
 
   /// Writes [bytes] at [offset]. The bytes become readable, and part of [ranges], once the returned future completes.
@@ -189,19 +192,23 @@ class PartialFile {
       // Everything chained before this point has completed, so [ranges] describes exactly what the flush covers.
       final snapshot = ranges.toJson();
       await _writer?.flush();
+      final metaVersion = _metadataVersion;
+      final length = _length;
+      final lastModified = _lastModified;
+      final etag = _etag;
       final tmp = File('$statePath.tmp');
       await tmp.writeAsString(jsonEncode({
         'version': stateVersion,
         'download_id': downloadId,
         'url': url,
-        'length': _length,
-        'last_modified': _lastModified,
-        if (_etag != null) 'etag': _etag,
+        'length': length,
+        'last_modified': lastModified,
+        'etag': ?etag,
         'ranges': snapshot,
       }), flush: true);
       await tmp.rename(statePath);
       _uncheckpointed = 0;
-      _metadataDirty = false;
+      _persistedMetadataVersion = metaVersion;
       _lastCheckpoint = DateTime.now();
     });
   }
@@ -260,10 +267,11 @@ class PartialFile {
       }
       ranges.clear();
       _uncheckpointed = 0;
-      _metadataDirty = false;
       _length = length;
       _lastModified = lastModified;
       _etag = etag;
+      _metadataVersion++;
+      _persistedMetadataVersion = _metadataVersion;
       _changes.add(null);
     });
   }

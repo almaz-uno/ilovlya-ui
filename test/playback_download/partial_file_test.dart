@@ -224,4 +224,58 @@ void main() {
     await pf.close();
     await reopened.close();
   });
+
+  test('setEtag invoked concurrently during checkpoint is not lost and persists on next checkpoint', () async {
+    final pf = open()..setLength(1000, 'lm-1', etag: '"etag-1"');
+    await pf.write(0, List.filled(200, 1));
+
+    var injected = false;
+    final outer = IOOverrides.current;
+    final realTmp = File('${pf.statePath}.tmp');
+    await IOOverrides.runZoned(
+      () => pf.checkpoint(),
+      createFile: (path) {
+        if (path == '${pf.statePath}.tmp') {
+          return _InterceptingTmpFile(realTmp, () {
+            injected = true;
+            pf.setEtag('"etag-2"');
+          });
+        }
+        return outer != null ? outer.createFile(path) : IOOverrides.runWithIOOverrides(() => File(path), _SystemIOOverrides());
+      },
+    );
+
+    expect(injected, isTrue);
+    expect(open().etag, '"etag-1"', reason: 'in-flight checkpoint encoded the pre-update metadata');
+
+    // No new bytes written; the concurrent setEtag must keep metadata dirty for the next checkpoint.
+    await pf.checkpoint();
+    expect(open().etag, '"etag-2"', reason: 'following checkpoint must persist the concurrent setEtag');
+    await pf.close();
+  });
 }
+
+class _InterceptingTmpFile implements File {
+  final File _inner;
+  final void Function() _onWriteAsString;
+  bool _fired = false;
+
+  _InterceptingTmpFile(this._inner, this._onWriteAsString);
+
+  @override
+  Future<File> writeAsString(String contents, {FileMode mode = FileMode.write, Encoding encoding = utf8, bool flush = false}) {
+    if (!_fired) {
+      _fired = true;
+      _onWriteAsString();
+    }
+    return _inner.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+  }
+
+  @override
+  Future<File> rename(String newPath) => _inner.rename(newPath);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _SystemIOOverrides extends IOOverrides {}
