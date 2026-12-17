@@ -9,6 +9,17 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.15.0] - 2026-12-17
+
+.Added
+- Eligible progressive faststart MP4 and M4A recordings can be played while the server is still downloading them: the server serves in-progress downloads with strong `ETag` validation up to the written frontier, and the client crosses publication seamlessly without restarting while recovering from unattended seeks beyond the current frontier (#232, ilovlya#92)
+
+.Fixed
+- During in-progress video playback, the thumbnail overlay hides as soon as the player renders live video frames, while audio-only recordings keep showing their thumbnail (#232)
+
+.Changed
+- The server adds an additive `etag` column to `downloads` via migration `20261216070652_downloads-etag`, applied before the new server image starts (ilovlya#92)
+
 == [3.14.0] - 2026-11-11
 
 .Added
