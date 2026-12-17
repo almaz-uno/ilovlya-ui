@@ -47,6 +47,23 @@ String _formatDuration(Duration duration) {
   return (positive ? "" : "⏴⏴ ") + formatDuration(duration) + (positive ? " ⏵⏵" : "");
 }
 
+/// Key for the static thumbnail overlay drawn over the video surface when no video frames are active.
+const recordingThumbnailOverlayKey = ValueKey('recording-thumbnail-overlay');
+
+/// Whether [width] and [height] represent an active video frame (both strictly positive).
+bool hasActiveVideoDimensions(int? width, int? height) => width != null && width > 0 && height != null && height > 0;
+
+/// Whether the static thumbnail overlay should be drawn over the `<Video>` widget.
+///
+/// Hidden when server metadata already marks the download as containing video (`hasVideo == true`) or when the player
+/// reports active video dimensions for the current media (for example during `in_progress` playback before `mediainfo`
+/// populates `has_video`, or for direct `.mp4` URLs without codec metadata).
+bool shouldShowThumbnailOverlay({
+  required bool downloadHasVideo,
+  required bool hasCurrentMediaVideoDimensions,
+}) =>
+    !downloadHasVideo && !hasCurrentMediaVideoDimensions;
+
 class RecordingViewMediaKitHandler extends ConsumerStatefulWidget {
   final RecordingInfo recording;
   final Download download;
@@ -56,12 +73,35 @@ class RecordingViewMediaKitHandler extends ConsumerStatefulWidget {
   /// local file or the server's URL, as before, and keeps the switch to a local file an explicit download completes.
   final Uri? source;
 
+  @visibleForTesting
+  final Player? playerOverride;
+
+  @visibleForTesting
+  final Future<void> Function(
+    RecordingInfo recording,
+    Download download,
+    Uri thumbnailUrl, {
+    bool useCaching,
+    String? mediaDirectory,
+    Uri? source,
+  })? playRecordingOverride;
+
+  @visibleForTesting
+  final VoidCallback? onStopOverride;
+
+  @visibleForTesting
+  final WidgetBuilder? videoBuilderOverride;
+
   const RecordingViewMediaKitHandler({
     super.key,
     required this.recording,
     required this.download,
     this.inFull = false,
     this.source,
+    this.playerOverride,
+    this.playRecordingOverride,
+    this.onStopOverride,
+    this.videoBuilderOverride,
   });
 
   @override
@@ -83,10 +123,13 @@ final _positionWrites = <String, int>{};
 
 class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMediaKitHandler> {
   // String get url => widget.download.url;
-  Player get _player => MKPlayerHandler.player;
+  Player get _player => widget.playerOverride ?? MKPlayerHandler.player;
   // Shared, app-lifetime controller (see MKPlayerHandler.videoController):
   // avoids per-open video-output creation/teardown that froze the return.
   VideoController get _controller => MKPlayerHandler.videoController;
+  StreamSubscription? _durationSubs;
+  StreamSubscription? _volumeSubs;
+  StreamSubscription? _completedSubs;
   StreamSubscription? _positionSendSubs;
   StreamSubscription? _uiUpdateSubs;
   StreamSubscription? _playingSubs;
@@ -96,6 +139,8 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
   Timer? _rewindTimer;
   bool _hasAttemptedSwitch = false; // Flag to prevent multiple switch attempts
   bool _isFirstDurationEvent = true; // Flag to auto-play only on first duration event
+  bool _mediaOpened = false; // Guards against stale video dimensions from a previous recording on the shared Player
+  bool _deactivated = false;
   bool _interrupted = false; // The stream ended before the recording did; reopening at the position
   int _reopenAttempts = 0;
   Timer? _reopenRetry;
@@ -105,23 +150,71 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
   bool _watchingOpen = false; // Back in the foreground with nothing loaded; see _watchOpen
   DateTime? _answeringSince;
 
+  bool get _hasCurrentMediaVideoDimensions => _mediaOpened && hasActiveVideoDimensions(_player.state.width, _player.state.height);
+
+  Future<void> _playRecording(
+    RecordingInfo recording,
+    Download download,
+    Uri thumbnailUrl, {
+    bool useCaching = false,
+    String? mediaDirectory,
+    Uri? source,
+  }) {
+    final override = widget.playRecordingOverride;
+    if (override != null) {
+      return override(
+        recording,
+        download,
+        thumbnailUrl,
+        useCaching: useCaching,
+        mediaDirectory: mediaDirectory,
+        source: source,
+      );
+    }
+    return MKPlayerHandler.handler.playRecording(
+      recording,
+      download,
+      thumbnailUrl,
+      useCaching: useCaching,
+      mediaDirectory: mediaDirectory,
+      source: source,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _deactivated) return;
       _init();
     });
   }
 
   void _init() async {
     final thumbnailUrl = UniversalPlatform.isWeb ? Uri.parse(widget.recording.thumbnailUrl) : (await ref.read(thumbnailDataProvider(widget.recording.thumbnailUrl).notifier).getThumbnailUri());
+    if (!mounted || _deactivated) return;
 
     final settings = ref.read(settingsProvider).requireValue;
     final useCaching = settings.downloadWhilePlaying;
     final mediaDirectory = settings.mediaStorageDirectory;
 
-    MKPlayerHandler.handler.playRecording(
+    // Combine multiple UI-updating streams into one to avoid excessive setState calls.
+    // Subscribed before opening media so early video dimension updates are never missed.
+    _uiUpdateSubs = StreamGroup.merge([
+      _player.stream.buffering,
+      _player.stream.buffer,
+      _player.stream.playing,
+      _player.stream.videoParams,
+      _player.stream.width,
+      _player.stream.height,
+      _player.stream.position,
+    ]).listen((event) {
+      if (!mounted) return;
+      setState(() {});
+    });
+
+    final openFuture = _playRecording(
       widget.recording,
       widget.download,
       thumbnailUrl,
@@ -129,12 +222,21 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
       mediaDirectory: mediaDirectory,
       source: widget.source,
     );
+    unawaited(openFuture.then((_) {
+      if (!mounted || _deactivated) return;
+      setState(() {
+        _mediaOpened = true;
+      });
+    }, onError: (Object e, StackTrace s) {
+      AppLoggers.player.w('Opening ${widget.recording.id} failed', error: e, stackTrace: s);
+    }));
 
     if (UniversalPlatform.isDesktop || UniversalPlatform.isWeb) {
       await _player.setVolume(ref.read(settingsProvider).requireValue.volume);
+      if (!mounted || _deactivated) return;
     }
 
-    _player.stream.duration.listen((event) {
+    _durationSubs = _player.stream.duration.listen((event) {
       if (!mounted) return;
       if (_interrupted && event > Duration.zero) {
         // The reopened source has loaded; play continues from the position the seek below restores.
@@ -148,18 +250,6 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
         _isFirstDurationEvent = false;
       }
       _player.setRate(ref.read(settingsProvider.select((s) => s.value?.playerSpeed)) ?? 1.0);
-    });
-
-    // Combine multiple UI-updating streams into one to avoid excessive setState calls
-    _uiUpdateSubs = StreamGroup.merge([
-      _player.stream.buffering,
-      _player.stream.buffer,
-      _player.stream.playing,
-      _player.stream.videoParams,
-      _player.stream.position,
-    ]).listen((event) {
-      if (!mounted) return;
-      setState(() {});
     });
 
     if (!UniversalPlatform.isWeb && mounted) {
@@ -199,13 +289,13 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
       });
     }
 
-    _player.stream.volume.listen((double volume) {
+    _volumeSubs = _player.stream.volume.listen((double volume) {
       if (!mounted) return;
       setState(() {});
       ref.read(settingsProvider.notifier).updateVolume(volume);
     });
 
-    _player.stream.completed.listen((event) {
+    _completedSubs = _player.stream.completed.listen((event) {
       if (!mounted) return;
       // `false` arrives on every open and seek, while the position may still be zero; it says nothing the periodic
       // tick does not, and sending it wrote a zero to the server at every start.
@@ -338,7 +428,12 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
       try {
         final url = widget.source == null ? widget.download.fullPathMedia ?? widget.download.url : (await downloads.open(widget.download)).toString();
         if (!mounted || !_interrupted) return;
+        _mediaOpened = false;
         await MKPlayerHandler.openMedia(url, play: false, inProgress: widget.download.status == 'in_progress');
+        if (!mounted || _deactivated) return;
+        setState(() {
+          _mediaOpened = true;
+        });
       } catch (e, s) {
         AppLoggers.player.w('Reopening ${widget.recording.id} failed (attempt $_reopenAttempts)', error: e, stackTrace: s);
       }
@@ -434,13 +529,18 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
           false,
         );
 
-        MKPlayerHandler.handler.playRecording(
+        await _playRecording(
           widget.recording,
           widget.download,
           thumbnailUrl,
           useCaching: true,
           mediaDirectory: settings.mediaStorageDirectory,
         );
+        if (mounted && !_deactivated) {
+          setState(() {
+            _mediaOpened = true;
+          });
+        }
 
         if (isPlaying) {
           await _player.play();
@@ -493,24 +593,43 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
     }
   }
 
-  @override
-  void deactivate() {
-    // Stop UI-updating streams immediately.
+  void _cancelSubscriptions() {
     for (final subs in _thumbnailSubs) {
       subs.cancel();
     }
     _thumbnailSubs.clear();
     _thumbnails?.stop();
+    _durationSubs?.cancel();
+    _durationSubs = null;
+    _volumeSubs?.cancel();
+    _volumeSubs = null;
+    _completedSubs?.cancel();
+    _completedSubs = null;
     _positionSendSubs?.cancel();
+    _positionSendSubs = null;
     _uiUpdateSubs?.cancel();
+    _uiUpdateSubs = null;
     _playingSubs?.cancel();
+    _playingSubs = null;
     _errorSubs?.cancel();
+    _errorSubs = null;
+    _rewindTimer?.cancel();
+    _rewindTimer = null;
     _lifecycle?.dispose();
     _lifecycle = null;
     _openCheck?.cancel();
+    _openCheck = null;
     _watchingOpen = false;
     _reopenRetry?.cancel();
+    _reopenRetry = null;
     _interrupted = false;
+  }
+
+  @override
+  void deactivate() {
+    _deactivated = true;
+    // Stop UI-updating streams immediately.
+    _cancelSubscriptions();
     // A playback download outlives the player: it continues unattended.
     if (widget.source != null) {
       final downloads = ref.read(playbackDownloadsProvider.notifier);
@@ -521,19 +640,26 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
     // native stop() (releasing the HW video decoder) otherwise blocks the
     // platform thread during the reverse slide, causing a visible jerk.
     Future.delayed(const Duration(milliseconds: 400), () {
-      MKPlayerHandler.player.stop();
-      MKPlayerHandler.clearMediaSession(); // Clear lock screen notification
+      if (widget.onStopOverride != null) {
+        widget.onStopOverride!();
+      } else {
+        MKPlayerHandler.player.stop();
+        MKPlayerHandler.clearMediaSession(); // Clear lock screen notification
+      }
     });
     super.deactivate();
   }
 
   @override
   void activate() {
+    _deactivated = false;
     super.activate();
   }
 
   @override
   void dispose() {
+    _deactivated = true;
+    _cancelSubscriptions();
     super.dispose();
   }
 
@@ -548,6 +674,7 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
     }
 
     _rewindTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
       setState(() {
         _rewinding = Duration.zero;
       });
@@ -586,7 +713,7 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
   @override
   Widget build(BuildContext context) {
     double aspectRatio = 9.0 / 16.0;
-    if (_player.state.width != null && _player.state.height != null && _player.state.width != 0 && _player.state.height != 0) {
+    if (_hasCurrentMediaVideoDimensions) {
       aspectRatio = _player.state.height!.toDouble() / _player.state.width!.toDouble();
     }
 
@@ -724,12 +851,15 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
                           child: Stack(
                             alignment: Alignment.topCenter,
                             children: <Widget>[
-                              Video(
-                                controller: _controller,
-                                pauseUponEnteringBackgroundMode: false,
-                                resumeUponEnteringForegroundMode: true,
-                                onEnterFullscreen: _onEnterFullscreen,
-                              ),
+                              if (widget.videoBuilderOverride != null)
+                                widget.videoBuilderOverride!(context)
+                              else
+                                Video(
+                                  controller: _controller,
+                                  pauseUponEnteringBackgroundMode: false,
+                                  resumeUponEnteringForegroundMode: true,
+                                  onEnterFullscreen: _onEnterFullscreen,
+                                ),
                               AnimatedSwitcher(
                                 duration: const Duration(milliseconds: 500),
                                 child: Text(
@@ -738,8 +868,12 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
                                   key: ValueKey(_rewinding),
                                 ),
                               ),
-                              if (!widget.download.hasVideo)
+                              if (shouldShowThumbnailOverlay(
+                                downloadHasVideo: widget.download.hasVideo,
+                                hasCurrentMediaVideoDimensions: _hasCurrentMediaVideoDimensions,
+                              ))
                                 SizedBox(
+                                  key: recordingThumbnailOverlayKey,
                                   width: playerW,
                                   height: playerH,
                                   child: createThumb(ref, widget.recording.thumbnailUrl),

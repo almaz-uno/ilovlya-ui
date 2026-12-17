@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:media_kit/media_kit.dart';
@@ -133,11 +131,12 @@ class MKPlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   /// Opens [download] — from [source] when given, the local endpoint of a playback download, otherwise from the local
-  /// file or the server's URL.
+  /// file or the server's URL. Completes once [openMedia] has finished resetting the shared player and opening the
+  /// target URL.
   Future<void> playRecording(RecordingInfo recording, Download download, Uri thumbnailUrl, {bool useCaching = false, String? mediaDirectory, Uri? source}) async {
     final url = source?.toString() ?? download.fullPathMedia ?? download.url;
 
-    unawaited(openMedia(url, inProgress: download.status == 'in_progress'));
+    final openFuture = openMedia(url, inProgress: download.status == 'in_progress');
 
     player.stream.playing.listen((event) {
       _handler.updatePlaybackState();
@@ -170,6 +169,8 @@ class MKPlayerHandler extends BaseAudioHandler with SeekHandler {
     player.stream.rate.listen((event) {
       _handler.updatePlaybackState();
     });
+
+    await openFuture;
   }
 
   void updatePlaybackState() {
