@@ -247,13 +247,18 @@ class PlaybackDownloads extends _$PlaybackDownloads {
     }).catchError((Object e) => AppLoggers.download.w('Local media endpoint: changing whether it listens failed', error: e));
   }
 
-  /// The player has closed. The download continues unattended, or ends here if there is nothing left to do.
+  /// The player has closed. The download continues unattended from the lowest missing gap, or ends here if there is
+  /// nothing left to do.
   void detach(String downloadId) {
     final s = _sessions[downloadId];
     if (s == null) return;
     s.attached = false;
     s.source.fetcher.playerAttached = false;
-    if (s.source.state != SourceState.running && s.source.state != SourceState.idle) unawaited(_drop(downloadId));
+    if (s.source.state != SourceState.running && s.source.state != SourceState.idle) {
+      unawaited(_drop(downloadId));
+    } else {
+      s.source.resetPosition();
+    }
   }
 
   /// The player has played [downloadId] to its end. A pass-through after a failed write drops what it kept for the way

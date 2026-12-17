@@ -100,15 +100,34 @@ class MKPlayerHandler extends BaseAudioHandler with SeekHandler {
   /// reconnect instead, and a reconnect may be sleeping out its delay when the server returns.
   static const loopbackNetworkTimeout = Duration(seconds: 60);
 
-  /// Opens [url], with the network timeout that suits it: [loopbackNetworkTimeout] for the local endpoint, media_kit's
-  /// own 5 s for everything else, since the player is shared.
-  static Future<void> openMedia(String url, {bool play = true}) async {
+  /// libmpv's read timeout for direct streaming of an `in_progress` server download: strictly greater than the server's
+  /// `T_wait` (10 s) and `T_stall` (10 s) so libmpv receives `503 + Retry-After` or resumed bytes instead of aborting at 5 s.
+  static const inProgressNetworkTimeout = Duration(seconds: 15);
+
+  /// Default libmpv read timeout for direct `ready` URLs and local files.
+  static const defaultNetworkTimeout = Duration(seconds: 5);
+
+  /// Returns the libmpv `network-timeout` for [url]: [loopbackNetworkTimeout] (60 s) for `127.0.0.1`,
+  /// [inProgressNetworkTimeout] (15 s) for remote (non-`file://`, non-loopback) `in_progress` URLs, and
+  /// [defaultNetworkTimeout] (5 s) otherwise.
+  static Duration networkTimeoutFor(String url, {bool inProgress = false}) {
+    final uri = Uri.tryParse(url);
+    if (uri?.host == '127.0.0.1') return loopbackNetworkTimeout;
+    final isRemote = uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+    if (inProgress && isRemote) return inProgressNetworkTimeout;
+    return defaultNetworkTimeout;
+  }
+
+  /// Opens [url], with the network timeout that suits it: [loopbackNetworkTimeout] for the local endpoint,
+  /// [inProgressNetworkTimeout] for remote `in_progress` downloads, and [defaultNetworkTimeout] for everything else,
+  /// since the player is shared.
+  static Future<void> openMedia(String url, {bool play = true, bool inProgress = false}) async {
     final platform = player.platform;
     if (platform is NativePlayer) {
-      final loopback = Uri.tryParse(url)?.host == '127.0.0.1';
+      final timeout = networkTimeoutFor(url, inProgress: inProgress);
       // Through `dynamic`: on the web `NativePlayer` is media_kit's stub, which has no `setProperty`, and the build fails
       // to compile against it. The web never gets here — its player is not a `NativePlayer`.
-      await (platform as dynamic).setProperty('network-timeout', loopback ? '${loopbackNetworkTimeout.inSeconds}' : '5');
+      await (platform as dynamic).setProperty('network-timeout', '${timeout.inSeconds}');
     }
     await player.open(Media(url), play: play);
   }
@@ -118,7 +137,7 @@ class MKPlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> playRecording(RecordingInfo recording, Download download, Uri thumbnailUrl, {bool useCaching = false, String? mediaDirectory, Uri? source}) async {
     final url = source?.toString() ?? download.fullPathMedia ?? download.url;
 
-    unawaited(openMedia(url));
+    unawaited(openMedia(url, inProgress: download.status == 'in_progress'));
 
     player.stream.playing.listen((event) {
       _handler.updatePlaybackState();

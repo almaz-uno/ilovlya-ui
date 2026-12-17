@@ -17,6 +17,21 @@ class Upstream {
   Uint8List data;
   String lastModified;
 
+  /// Optional `ETag` header emitted by the server (`"..."` for strong, `W/"..."` for weak, `null` to omit).
+  String? etag;
+
+  /// When true, omits the `Last-Modified` header (as the server's growing-file handler does while `in_progress`).
+  bool omitLastModified = false;
+
+  /// When set, simulates an `in_progress` growing-file frontier: requests starting at or past this offset answer `503`
+  /// with `Retry-After: 2`, and streaming stops at this offset (destroying the socket when [abortShortAtLimit] is true,
+  /// or ending the stream otherwise).
+  int? readableLimit;
+
+  /// When true alongside [readableLimit], destroys the TCP socket once [readableLimit] bytes of the file have been
+  /// delivered, simulating `http.ErrAbortHandler` short-body abort.
+  bool abortShortAtLimit = false;
+
   /// Bytes per second for bodies; `null` for as fast as the socket takes them.
   int? rate;
 
@@ -51,21 +66,27 @@ class Upstream {
   int bytesServed = 0;
   Completer<void> _release = Completer<void>();
 
-  Upstream._(this._server, this.data, this.lastModified) {
+  Upstream._(this._server, this.data, this.lastModified, {this.etag, this.omitLastModified = false}) {
     _server.listen(_handle);
   }
 
-  static Future<Upstream> start(Uint8List data, {String lastModified = 'Tue, 22 Sep 2026 18:11:30 GMT'}) async {
+  static Future<Upstream> start(
+    Uint8List data, {
+    String lastModified = 'Tue, 22 Sep 2026 18:11:30 GMT',
+    String? etag,
+    bool omitLastModified = false,
+  }) async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    return Upstream._(server, data, lastModified);
+    return Upstream._(server, data, lastModified, etag: etag, omitLastModified: omitLastModified);
   }
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}/api/recordings/downloads/d1/content/f.mp4');
 
   /// Replaces the file, as the server preparing the download anew would.
-  void replace(Uint8List newData, String newLastModified) {
+  void replace(Uint8List newData, String newLastModified, {String? etag}) {
     data = newData;
     lastModified = newLastModified;
+    if (etag != null) this.etag = etag;
   }
 
   /// Resets every open connection, as a server that goes away does; the listening socket stays.
@@ -159,9 +180,25 @@ class Upstream {
     final body = data;
     var start = 0, end = total - 1;
     final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(h['range'] ?? '');
+    final ifRange = h['if-range'];
+    final currentEtag = etag;
+    bool ifRangeMatches() {
+      if (ifRange == null) return true;
+      if (ifRange.startsWith('"') || ifRange.startsWith('W/')) {
+        final trimmed = currentEtag?.trim();
+        return trimmed != null && !trimmed.startsWith('W/') && ifRange == trimmed;
+      }
+      return !omitLastModified && ifRange == lastModified;
+    }
+
     // Without lengths the answer is what a length-stripping proxy gives: the whole file, 200, ended by the close.
-    final honour = !noLength && m != null && (h['if-range'] == null || h['if-range'] == lastModified);
-    final fields = <String, Object>{'Accept-Ranges': 'bytes', 'Last-Modified': lastModified, 'Content-Type': 'video/mp4'};
+    final honour = !noLength && m != null && ifRangeMatches();
+    final fields = <String, Object>{
+      'Accept-Ranges': 'bytes',
+      if (!omitLastModified) 'Last-Modified': lastModified,
+      'ETag': ?currentEtag,
+      'Content-Type': 'video/mp4',
+    };
     int status;
     if (honour) {
       start = int.parse(m[1]!);
@@ -171,9 +208,21 @@ class Upstream {
         await socket.flush();
         return;
       }
+      final limit = readableLimit;
+      if (limit != null && start >= limit) {
+        head(503, {'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Length': 0});
+        await socket.flush();
+        return;
+      }
       status = 206;
       fields['Content-Range'] = 'bytes $start-$end/$total';
     } else {
+      final limit = readableLimit;
+      if (limit != null && limit <= 0) {
+        head(503, {'Retry-After': '2', 'Cache-Control': 'no-store', 'Content-Length': 0});
+        await socket.flush();
+        return;
+      }
       status = 200;
     }
     if (!noLength) fields['Content-Length'] = end - start + 1;
@@ -192,12 +241,26 @@ class Upstream {
         return;
       }
       if (silent || (quiet != null && sent >= quiet)) return hold();
-      final piece = Uint8List.sublistView(body, o, min(o + chunk, end + 1));
+      final limit = readableLimit;
+      if (limit != null && o >= limit) {
+        if (abortShortAtLimit) {
+          socket.destroy();
+        }
+        return;
+      }
+      final pieceEnd = limit != null ? min(min(o + chunk, end + 1), limit) : min(o + chunk, end + 1);
+      final piece = Uint8List.sublistView(body, o, pieceEnd);
       socket.add(piece);
       await socket.flush();
       sent += piece.length;
       bytesServed += piece.length;
       entry.bytes += piece.length;
+      if (limit != null && pieceEnd >= limit && pieceEnd <= end) {
+        if (abortShortAtLimit) {
+          socket.destroy();
+        }
+        return;
+      }
       final r = rate;
       if (r != null) {
         final due = Duration(microseconds: sent * 1000000 ~/ r);

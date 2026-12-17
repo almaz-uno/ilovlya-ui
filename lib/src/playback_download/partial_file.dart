@@ -41,16 +41,31 @@ class PartialFile {
   int _changeListeners = 0;
   int? _length;
   String? _lastModified;
+  String? _etag;
   RandomAccessFile? _writer;
   RandomAccessFile? _reader;
   Future<void> _writes = Future.value();
   Future<void> _reads = Future.value();
   int _uncheckpointed = 0;
+  int _metadataVersion = 0;
+  int _persistedMetadataVersion = 0;
   DateTime _lastCheckpoint = DateTime.now();
   bool _completed = false;
   bool _closed = false;
 
-  PartialFile._(this.downloadId, this.url, this.dataPath, this.statePath, this.finalPath, this.ranges, this._length, this._lastModified);
+  bool get _metadataDirty => _metadataVersion != _persistedMetadataVersion;
+
+  PartialFile._(
+    this.downloadId,
+    this.url,
+    this.dataPath,
+    this.statePath,
+    this.finalPath,
+    this.ranges,
+    this._length,
+    this._lastModified,
+    this._etag,
+  );
 
   /// Opens the partial file of [downloadId] in [mediaDir], resuming from its record when the record is usable.
   ///
@@ -66,6 +81,7 @@ class PartialFile {
     var ranges = RangeSet();
     int? length;
     String? lastModified;
+    String? etag;
     final state = File(statePath);
     if (state.existsSync()) {
       try {
@@ -81,6 +97,7 @@ class PartialFile {
           ranges = restored;
           length = json['length'] as int?;
           lastModified = json['last_modified'] as String?;
+          etag = json['etag'] as String?;
         }
       } on FormatException {
         // An unreadable record is the same as no record.
@@ -91,9 +108,10 @@ class PartialFile {
     if (ranges.isEmpty) {
       length = null;
       lastModified = null;
+      etag = null;
       if (state.existsSync()) state.deleteSync();
     }
-    return PartialFile._(downloadId, url, dataPath, statePath, p.join(mediaDir, filename), ranges, length, lastModified);
+    return PartialFile._(downloadId, url, dataPath, statePath, p.join(mediaDir, filename), ranges, length, lastModified, etag);
   }
 
   /// Deletes the partial file of [filename] and its record, if there are any; for cleaning a partial file no session
@@ -109,8 +127,11 @@ class PartialFile {
   /// The file's length, known from the server's first answer and fixed afterwards.
   int? get length => _length;
 
-  /// The server's `Last-Modified` for the file, used as `If-Range` when resuming.
+  /// The server's `Last-Modified` for the file, used as `If-Range` fallback when no strong `ETag` is held.
   String? get lastModified => _lastModified;
+
+  /// The server's strong `ETag` for the file, preferred over `Last-Modified` in `If-Range` when resuming.
+  String? get etag => _etag;
 
   bool get isComplete => _length != null && ranges.isComplete(_length!);
 
@@ -130,11 +151,20 @@ class PartialFile {
   @visibleForTesting
   int get changeListeners => _changeListeners;
 
-  /// Fixes the length and `Last-Modified` of a download that has none yet.
-  void setLength(int length, String? lastModified) {
+  /// Fixes the length, `Last-Modified`, and optional strong `ETag` of a download that has none yet.
+  void setLength(int length, String? lastModified, {String? etag}) {
     if (_length != null && _length != length) throw StateError('Length is already $_length, got $length');
     _length = length;
     _lastModified = lastModified;
+    _etag = etag;
+  }
+
+  /// Records the server's strong `ETag` (e.g. when adopting one on `206` while resuming a legacy state file without
+  /// `etag`), ensuring the next [checkpoint] persists it.
+  void setEtag(String? etag) {
+    if (_etag == etag) return;
+    _etag = etag;
+    _metadataVersion++;
   }
 
   /// Writes [bytes] at [offset]. The bytes become readable, and part of [ranges], once the returned future completes.
@@ -155,24 +185,30 @@ class PartialFile {
   /// Whether enough new data or time has accumulated for [checkpoint] to be worth its flush.
   bool get checkpointDue => _uncheckpointed >= checkpointBytes || (_uncheckpointed > 0 && DateTime.now().difference(_lastCheckpoint) >= checkpointInterval);
 
-  /// Makes the bytes written so far durable and records them. Does nothing if nothing was written since the last one.
+  /// Makes the bytes written so far durable and records them. Does nothing if nothing changed since the last one.
   Future<void> checkpoint() {
     return _chainWrite(() async {
-      if (_uncheckpointed == 0 || _completed) return;
+      if ((_uncheckpointed == 0 && !_metadataDirty) || _completed) return;
       // Everything chained before this point has completed, so [ranges] describes exactly what the flush covers.
       final snapshot = ranges.toJson();
       await _writer?.flush();
+      final metaVersion = _metadataVersion;
+      final length = _length;
+      final lastModified = _lastModified;
+      final etag = _etag;
       final tmp = File('$statePath.tmp');
       await tmp.writeAsString(jsonEncode({
         'version': stateVersion,
         'download_id': downloadId,
         'url': url,
-        'length': _length,
-        'last_modified': _lastModified,
+        'length': length,
+        'last_modified': lastModified,
+        'etag': ?etag,
         'ranges': snapshot,
       }), flush: true);
       await tmp.rename(statePath);
       _uncheckpointed = 0;
+      _persistedMetadataVersion = metaVersion;
       _lastCheckpoint = DateTime.now();
     });
   }
@@ -213,10 +249,10 @@ class PartialFile {
     await _releaseHandles();
   }
 
-  /// Starts over for a server file that changed: what was stored is dropped, on disk and from [ranges], and [length]
-  /// and [lastModified] are taken from the new file. The record goes first, so that a crash cannot bring the old bytes
-  /// back under the new length.
-  Future<void> restart(int length, String? lastModified) {
+  /// Starts over for a server file that changed: what was stored is dropped, on disk and from [ranges], and [length],
+  /// [lastModified], and [etag] are taken from the new file. The record goes first, so that a crash cannot bring the
+  /// old bytes back under the new length.
+  Future<void> restart(int length, {String? lastModified, String? etag}) {
     if (_completed || _closed) throw StateError('Partial file $dataPath is no longer writable');
     return _chainWrite(() async {
       await _writer?.close();
@@ -233,6 +269,9 @@ class PartialFile {
       _uncheckpointed = 0;
       _length = length;
       _lastModified = lastModified;
+      _etag = etag;
+      _metadataVersion++;
+      _persistedMetadataVersion = _metadataVersion;
       _changes.add(null);
     });
   }
