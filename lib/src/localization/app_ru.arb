@@ -1410,5 +1410,86 @@
   },
   "confirmWithEnter": "Enter — подтвердить",
   "cancelWithEscape": "Esc — отменить",
-  "showDialogShortcutHelp": "? — показать справку по окну"
+  "showDialogShortcutHelp": "? — показать справку по окну",
+
+  "filterSeen": "Просмотренные",
+  "filterHidden": "Скрытые",
+  "filterLocal": "Локальные",
+  "filterServer": "На сервере",
+  "filterAudio": "Аудио",
+  "filterVideo": "Видео",
+  "filterExtractor": "Источник",
+  "allExtractors": "Все источники",
+  "filterUntagged": "Без тегов",
+  "clearFilters": "Сбросить фильтры",
+  "resetFilters": "Сбросить фильтры",
+
+  "tags": "Теги",
+  "addTag": "+ Тег",
+  "addTagTitle": "Добавить тег",
+  "tagNameHint": "Название тега",
+  "createAndAttachTag": "Создать «{name}»",
+  "@createAndAttachTag": {
+    "description": "Option to create a new tag and attach it to the recording",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "removeTagTooltip": "Убрать тег",
+  "tagAdded": "Тег добавлен",
+  "tagRemoved": "Тег удалён",
+  "tagMutationFailed": "Не удалось обновить теги: {error}",
+  "@tagMutationFailed": {
+    "description": "Snackbar shown when a tag mutation fails",
+    "placeholders": { "error": { "type": "String" } }
+  },
+  "tagErrorEmpty": "Название тега не может быть пустым",
+  "tagErrorTooLong": "Название тега — не более 50 символов",
+  "tagErrorInvalidChars": "Допустимы только буквы, цифры, пробелы, дефис и подчёркивание",
+  "tagErrorDuplicate": "Тег с таким названием уже существует",
+  "tagsOfflineNotice": "Нет сети — редактирование тегов требует подключения к серверу",
+  "tagsUnsupportedNotice": "Теги не поддерживаются этой версией сервера",
+
+  "noTagsYet": "Тегов пока нет",
+  "addTagsHint": "Добавить тег (или несколько через запятую)",
+  "addButton": "Добавить",
+  "addStarterSet": "Добавить базовый набор",
+  "starterSetTitle": "Базовый набор тегов",
+  "starterSetDescription": "Выберите теги для добавления в библиотеку. Существующие теги останутся без изменений.",
+  "starterTagNews": "новости",
+  "starterTagFilms": "кино",
+  "starterTagCommentary": "публицистика",
+  "starterTagEntertainment": "развлечения",
+  "starterTagAudiobooks": "аудиокниги",
+  "starterTagMusic": "музыка",
+  "renameTag": "Переименовать тег",
+  "rename": "Переименовать",
+  "deleteTag": "Удалить тег",
+  "delete": "Удалить",
+  "selectTags": "Выбрать",
+  "deleteSelectedTags": "Удалить выбранные ({count})",
+  "@deleteSelectedTags": {
+    "description": "Batch delete button label in Settings -> Tags",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "deleteTagConfirmMessage": "Удалить тег «{name}»? Он будет снят с {count, plural, one{{count} записи} few{{count} записей} many{{count} записей} other{{count} записи}}.",
+  "@deleteTagConfirmMessage": {
+    "description": "Confirmation message when deleting a tag assigned to one or more recordings",
+    "placeholders": {
+      "name": { "type": "String" },
+      "count": { "type": "int" }
+    }
+  },
+  "deleteTagsBatchConfirmMessage": "Удалить {tagCount, plural, one{{tagCount} выбранный тег} few{{tagCount} выбранных тега} many{{tagCount} выбранных тегов} other{{tagCount} выбранного тега}}? Будет снято {linkCount, plural, one{{linkCount} назначение на запись} few{{linkCount} назначения на записи} many{{linkCount} назначений на записи} other{{linkCount} назначения на записи}}.",
+  "@deleteTagsBatchConfirmMessage": {
+    "description": "Confirmation message when batch-deleting tags with assigned recordings",
+    "placeholders": {
+      "tagCount": { "type": "int" },
+      "linkCount": { "type": "int" }
+    }
+  },
+  "tagRecordingsCount": "{count, plural, =0{0 записей} one{{count} запись} few{{count} записи} many{{count} записей} other{{count} записи}}",
+  "@tagRecordingsCount": {
+    "description": "Subtitle showing how many recordings carry a tag",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "save": "Сохранить"
 }

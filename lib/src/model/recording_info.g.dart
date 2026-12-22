@@ -21,6 +21,7 @@ RecordingInfo _$RecordingInfoFromJson(Map<String, dynamic> json) =>
       position: (json['position'] as num?)?.toInt() ?? 0,
       duration: (json['duration'] as num?)?.toInt() ?? 0,
       extractor: json['extractor'] as String? ?? "",
+      mediaKind: json['media_kind'] as String? ?? '',
       thumbnailUrl: json['thumbnail_url'] as String? ?? "",
       thumbnailDataUrl: json['thumbnail_data_url'] as String?,
       seenAt: json['seen_at'] == null
@@ -41,6 +42,11 @@ RecordingInfo _$RecordingInfoFromJson(Map<String, dynamic> json) =>
               ?.map((e) => e as String)
               .toList() ??
           const [],
+      tags:
+          (json['tags'] as List<dynamic>?)
+              ?.map((e) => TagRef.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
     );
 
 Map<String, dynamic> _$RecordingInfoToJson(RecordingInfo instance) =>
@@ -54,12 +60,14 @@ Map<String, dynamic> _$RecordingInfoToJson(RecordingInfo instance) =>
       'position': instance.position,
       'duration': instance.duration,
       'extractor': instance.extractor,
+      'media_kind': instance.mediaKind,
       'thumbnail_url': instance.thumbnailUrl,
       'thumbnail_data_url': instance.thumbnailDataUrl,
       'seen_at': instance.seenAt?.toIso8601String(),
       'hidden_at': instance.hiddenAt?.toIso8601String(),
-      'formats': instance.formats,
+      'formats': instance.formats?.map((e) => e.toJson()).toList(),
       'has_file': instance.hasFile,
       'files': instance.files,
       'downloads': instance.downloads,
+      'tags': instance.tags.map((e) => e.toJson()).toList(),
     };

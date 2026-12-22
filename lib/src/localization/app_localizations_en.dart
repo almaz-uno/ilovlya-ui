@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -968,4 +969,164 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get showDialogShortcutHelp => '? — show dialog help';
+
+  @override
+  String get filterSeen => 'Seen';
+
+  @override
+  String get filterHidden => 'Hidden';
+
+  @override
+  String get filterLocal => 'Local';
+
+  @override
+  String get filterServer => 'Server';
+
+  @override
+  String get filterAudio => 'Audio';
+
+  @override
+  String get filterVideo => 'Video';
+
+  @override
+  String get filterExtractor => 'Extractor';
+
+  @override
+  String get allExtractors => 'All extractors';
+
+  @override
+  String get filterUntagged => 'Untagged';
+
+  @override
+  String get clearFilters => 'Clear filters';
+
+  @override
+  String get resetFilters => 'Reset filters';
+
+  @override
+  String get tags => 'Tags';
+
+  @override
+  String get addTag => '+ Tag';
+
+  @override
+  String get addTagTitle => 'Add tag';
+
+  @override
+  String get tagNameHint => 'Tag name';
+
+  @override
+  String createAndAttachTag(String name) {
+    return 'Create \"$name\"';
+  }
+
+  @override
+  String get removeTagTooltip => 'Remove tag';
+
+  @override
+  String get tagAdded => 'Tag added';
+
+  @override
+  String get tagRemoved => 'Tag removed';
+
+  @override
+  String tagMutationFailed(String error) {
+    return 'Failed to update tags: $error';
+  }
+
+  @override
+  String get tagErrorEmpty => 'Tag name cannot be empty';
+
+  @override
+  String get tagErrorTooLong => 'Tag name must be 50 characters or fewer';
+
+  @override
+  String get tagErrorInvalidChars => 'Use only letters, numbers, spaces, hyphens, and underscores';
+
+  @override
+  String get tagErrorDuplicate => 'A tag with this name already exists';
+
+  @override
+  String get tagsOfflineNotice => 'Offline — tag editing requires server connection';
+
+  @override
+  String get tagsUnsupportedNotice => 'Tags are not supported by this server version';
+
+  @override
+  String get noTagsYet => 'No tags yet';
+
+  @override
+  String get addTagsHint => 'Add tag (or comma-separated list)';
+
+  @override
+  String get addButton => 'Add';
+
+  @override
+  String get addStarterSet => 'Add starter set';
+
+  @override
+  String get starterSetTitle => 'Starter tag set';
+
+  @override
+  String get starterSetDescription => 'Choose tags to add to your library. Existing tags are kept untouched.';
+
+  @override
+  String get starterTagNews => 'News';
+
+  @override
+  String get starterTagFilms => 'Films';
+
+  @override
+  String get starterTagCommentary => 'Commentary';
+
+  @override
+  String get starterTagEntertainment => 'Entertainment';
+
+  @override
+  String get starterTagAudiobooks => 'Audiobooks';
+
+  @override
+  String get starterTagMusic => 'Music';
+
+  @override
+  String get renameTag => 'Rename tag';
+
+  @override
+  String get rename => 'Rename';
+
+  @override
+  String get deleteTag => 'Delete tag';
+
+  @override
+  String get delete => 'Delete';
+
+  @override
+  String get selectTags => 'Select';
+
+  @override
+  String deleteSelectedTags(int count) {
+    return 'Delete selected ($count)';
+  }
+
+  @override
+  String deleteTagConfirmMessage(String name, int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count recordings', one: '$count recording');
+    return 'Delete tag \"$name\"? It will be detached from $_temp0.';
+  }
+
+  @override
+  String deleteTagsBatchConfirmMessage(int tagCount, int linkCount) {
+    String _temp0 = intl.Intl.pluralLogic(tagCount, locale: localeName, other: '$tagCount selected tags', one: '$tagCount selected tag');
+    String _temp1 = intl.Intl.pluralLogic(linkCount, locale: localeName, other: '$linkCount recording links', one: '$linkCount recording link');
+    return 'Delete $_temp0? This will detach $_temp1.';
+  }
+
+  @override
+  String tagRecordingsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count recordings', one: '$count recording', zero: '0 recordings');
+    return '$_temp0';
+  }
+
+  @override
+  String get save => 'Save';
 }
