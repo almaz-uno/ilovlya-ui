@@ -15,6 +15,7 @@ import '../media/intents.dart';
 import '../utils/logger_provider.dart';
 import 'app_version_provider.dart';
 import 'settings_provider.dart';
+import 'tags_settings_tab.dart';
 
 class SettingsView extends ConsumerStatefulWidget {
   const SettingsView({
@@ -33,6 +34,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    if (!settings.hasValue) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
 
     final tokenController = TextEditingController(text: settings.requireValue.token);
     final serverUrlController = TextEditingController(text: settings.requireValue.serverUrl);
@@ -62,7 +68,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       help: [ShortcutHelpEntry('Esc / Backspace', AppLocalizations.of(context)!.goBackOrClose)],
       child: FocusTraversalGroup(
         child: DefaultTabController(
-      length: withHousekeeping ? 3 : 2,
+      length: withHousekeeping ? 4 : 3,
       initialIndex: withHousekeeping ? 2 : 1,
       child: Scaffold(
         appBar: AppBar(
@@ -72,6 +78,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               Tab(icon: const Icon(Icons.settings), text: AppLocalizations.of(context)!.settings),
               if (withHousekeeping)
                 Tab(icon: const Icon(Icons.cleaning_services), text: AppLocalizations.of(context)!.housekeeping),
+              Tab(icon: const Icon(Icons.label), text: AppLocalizations.of(context)!.tags),
             ],
           ),
           title: Text(AppLocalizations.of(context)!.settings),
@@ -122,6 +129,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 const SizedBox(height: 0),
                 ..._housekeeping(context),
               ]),
+            const TagsSettingsTab(),
           ],
             ),
           ),
