@@ -44,6 +44,7 @@ class _CountingMediaListNotifier extends MediaListNotifier {
 
   @override
   Future<List<RecordingInfo>> build() async {
+    ref.watch(rawMediaListProvider);
     onBuild();
     return [];
   }

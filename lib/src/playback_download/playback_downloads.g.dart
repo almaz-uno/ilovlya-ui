@@ -83,7 +83,7 @@ final class PlaybackDownloadsProvider
   }
 }
 
-String _$playbackDownloadsHash() => r'80d7504def3836b113b95e3703e8f51fb753c52e';
+String _$playbackDownloadsHash() => r'6ac97292019b8ea67e4b80099d2e5a31c56e26fc';
 
 /// The owner of the playback downloads: one [PartialSource] per download, served by one [LocalMediaEndpoint].
 ///

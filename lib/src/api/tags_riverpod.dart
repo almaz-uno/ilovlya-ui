@@ -1,0 +1,368 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:universal_platform/universal_platform.dart';
+
+import '../model/recording_info.dart';
+import '../model/tag.dart';
+import '../settings/settings_provider.dart';
+import '../utils/logger_provider.dart';
+import 'directories_riverpod.dart';
+import 'exceptions.dart';
+import 'local_json.dart';
+import 'media_list_riverpod.dart';
+import 'recording_riverpod.dart';
+import 'tags_api.dart';
+
+part 'tags_riverpod.g.dart';
+
+/// Test seam to exercise Web tag paths in VM unit tests.
+@visibleForTesting
+bool Function() isTagsWebPlatform = () => UniversalPlatform.isWeb;
+
+/// State of the tenant tag catalog.
+class TagsState {
+  final List<Tag> tags;
+  final bool supported;
+  final bool isOffline;
+
+  const TagsState({
+    this.tags = const [],
+    this.supported = true,
+    this.isOffline = false,
+  });
+
+  TagsState copyWith({
+    List<Tag>? tags,
+    bool? supported,
+    bool? isOffline,
+  }) =>
+      TagsState(
+        tags: tags ?? this.tags,
+        supported: supported ?? this.supported,
+        isOffline: isOffline ?? this.isOffline,
+      );
+}
+
+@riverpod
+TagsApiClient tagsApiClient(Ref ref) {
+  final serverUrl = ref.watch(settingsProvider.select((s) => s.value?.serverUrl ?? ''));
+  final token = ref.watch(settingsProvider.select((s) => s.value?.token ?? ''));
+  return TagsApiClient(serverUrl: serverUrl, token: token);
+}
+
+List<Tag> _sortedTags(Iterable<Tag> tags) {
+  final list = tags.toList();
+  list.sort((a, b) => TagNameValidator.compareNames(a.name, b.name));
+  return list;
+}
+
+List<TagRef> _sortedTagRefs(Iterable<TagRef> tags) {
+  final list = tags.toList();
+  list.sort((a, b) => TagNameValidator.compareNames(a.name, b.name));
+  return list;
+}
+
+@Riverpod(keepAlive: true)
+class TagsNotifier extends _$TagsNotifier {
+  @override
+  Future<TagsState> build() async {
+    // Watch server URL and token so switching server/tenant resets supported
+    // state and reloads the catalog.
+    final auth = await ref.watch(
+      settingsProvider.selectAsync((s) => (serverUrl: s.serverUrl, token: s.token)),
+    );
+    if (!ref.mounted) return const TagsState();
+
+    if (isTagsWebPlatform()) {
+      if (auth.token.isEmpty) {
+        return const TagsState();
+      }
+      return _fetchFromServer(
+        TagsApiClient(serverUrl: auth.serverUrl, token: auth.token),
+        fallback: const TagsState(),
+      );
+    }
+
+    final sp = await ref.watch(storePlacesProvider.future);
+    if (!ref.mounted) return const TagsState();
+    final cached = _readTagsFromDisk(sp);
+    return TagsState(tags: cached, supported: true, isOffline: false);
+  }
+
+  List<Tag> _readTagsFromDisk(StorePlaces sp) {
+    if (sp.dataDir.isEmpty) return const [];
+    final file = sp.tagsFile();
+    if (!file.existsSync()) return const [];
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is Map<String, dynamic>) {
+        final rawList = decoded['tags'];
+        if (rawList is List<dynamic>) {
+          return _sortedTags(Tag.fromJsonList(rawList));
+        }
+      }
+      throw const FormatException('Invalid tags.json structure');
+    } catch (e, s) {
+      AppLoggers.media.w('Skipping unreadable tags cache ${file.path}', error: e, stackTrace: s);
+      return const [];
+    }
+  }
+
+  Future<void> _writeTagsToDisk(StorePlaces sp, List<Tag> tags) async {
+    if (isTagsWebPlatform() || sp.dataDir.isEmpty) return;
+    await writeLocalJson(
+      sp.tagsFile(),
+      <String, dynamic>{
+        'tags': [for (final t in tags) t.toJson()],
+      },
+      flush: false,
+    );
+  }
+
+  Future<TagsState> _fetchFromServer(
+    TagsApiClient api, {
+    required TagsState fallback,
+    StorePlaces? places,
+  }) async {
+    try {
+      final tags = _sortedTags(await api.listTags());
+      if (places != null) {
+        await _writeTagsToDisk(places, tags);
+      }
+      return TagsState(tags: tags, supported: true, isOffline: false);
+    } on HttpStatusError catch (e, s) {
+      if (e.isNotFound) {
+        AppLoggers.api.i('Server returned 404 for /api/tags; disabling tags support');
+        return fallback.copyWith(supported: false, isOffline: false);
+      }
+      AppLoggers.api.w('Failed to refresh tags catalog', error: e, stackTrace: s);
+      return fallback.copyWith(isOffline: false);
+    } catch (e, s) {
+      AppLoggers.api.w('Tags catalog refresh offline/failed', error: e, stackTrace: s);
+      return fallback.copyWith(isOffline: true);
+    }
+  }
+
+  Future<void> refreshFromServer() async {
+    final container = ref.container;
+    final settings = await container.read(settingsProvider.future);
+    if (settings.token.isEmpty) return;
+    final api = container.read(tagsApiClientProvider);
+    final current = state.value ?? const TagsState();
+    StorePlaces? sp;
+    if (!isTagsWebPlatform()) {
+      sp = await container.read(storePlacesProvider.future);
+    }
+    final next = await _fetchFromServer(api, fallback: current, places: sp);
+    if (ref.mounted) {
+      state = AsyncValue.data(next);
+    }
+  }
+
+  TagsState _currentOrEmpty() => state.value ?? const TagsState();
+
+  Future<void> _commitTags(List<Tag> updated) async {
+    final sorted = _sortedTags(updated);
+    final next = _currentOrEmpty().copyWith(
+      tags: sorted,
+      supported: true,
+      isOffline: false,
+    );
+    if (!isTagsWebPlatform()) {
+      final sp = await ref.container.read(storePlacesProvider.future);
+      await _writeTagsToDisk(sp, sorted);
+    }
+    if (ref.mounted) {
+      state = AsyncValue.data(next);
+    }
+  }
+
+  Future<Tag> createTag(String rawName) async {
+    final name = TagNameValidator.normalize(rawName);
+    final api = ref.read(tagsApiClientProvider);
+    final created = await api.createTag(name);
+    final current = _currentOrEmpty().tags;
+    final next = [
+      for (final t in current)
+        if (t.id != created.id) t,
+      created,
+    ];
+    await _commitTags(next);
+    return created;
+  }
+
+  Future<List<Tag>> createTagsBatch(List<String> rawNames) async {
+    final names = [for (final n in rawNames) TagNameValidator.normalize(n)];
+    final api = ref.read(tagsApiClientProvider);
+    final resolved = await api.createTagsBatch(names);
+    final byId = <String, Tag>{
+      for (final t in _currentOrEmpty().tags) t.id: t,
+      for (final t in resolved) t.id: t,
+    };
+    await _commitTags(byId.values.toList());
+    return _sortedTags(resolved);
+  }
+
+  Future<Tag> renameTag(String id, String rawName) async {
+    final name = TagNameValidator.normalize(rawName);
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    final updated = await api.renameTag(id, name);
+    final current = _currentOrEmpty().tags;
+    final next = [
+      for (final t in current) t.id == id ? updated : t,
+      if (!current.any((t) => t.id == id)) updated,
+    ];
+    await _commitTags(next);
+    await container.read(rawMediaListProvider.notifier).applyTagRename(id, updated.name);
+    return updated;
+  }
+
+  Future<void> deleteTag(String id) async {
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    await api.deleteTag(id);
+    final next = _currentOrEmpty().tags.where((t) => t.id != id).toList();
+    await _commitTags(next);
+    container.read(mediaListFilterProvider.notifier).removeTagIds({id});
+    await container.read(rawMediaListProvider.notifier).applyTagsDeleted({id});
+  }
+
+  Future<List<String>> deleteTagsBatch(List<String> ids) async {
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    final deletedIds = await api.deleteTagsBatch(ids);
+    final deletedSet = deletedIds.toSet();
+    final next = _currentOrEmpty().tags.where((t) => !deletedSet.contains(t.id)).toList();
+    await _commitTags(next);
+    if (deletedSet.isNotEmpty) {
+      container.read(mediaListFilterProvider.notifier).removeTagIds(deletedSet);
+      await container.read(rawMediaListProvider.notifier).applyTagsDeleted(deletedSet);
+    }
+    return deletedIds;
+  }
+
+  Future<void> attachTag(String recordingId, Tag tag) async {
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    await api.attachTag(recordingId, tag.id);
+
+    final added = await _updateRecordingTagsLocally(
+      recordingId,
+      (existing) {
+        if (existing.any((t) => t.id == tag.id)) return existing;
+        return _sortedTagRefs([...existing, tag.toRef()]);
+      },
+    );
+
+    if (added) {
+      final current = _currentOrEmpty().tags;
+      final hasTag = current.any((t) => t.id == tag.id);
+      final next = [
+        for (final t in current)
+          t.id == tag.id ? t.copyWith(recordingCount: t.recordingCount + 1) : t,
+        if (!hasTag) tag.copyWith(recordingCount: tag.recordingCount + 1),
+      ];
+      await _commitTags(next);
+    }
+  }
+
+  Future<Tag> attachTagByName(String recordingId, String rawName) async {
+    final name = TagNameValidator.normalize(rawName);
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    final tag = await api.attachTagByName(recordingId, name);
+
+    final current = _currentOrEmpty().tags;
+    final next = [
+      for (final t in current)
+        if (t.id != tag.id) t,
+      tag,
+    ];
+    await _commitTags(next);
+
+    await _updateRecordingTagsLocally(
+      recordingId,
+      (existing) {
+        final without = existing.where((t) => t.id != tag.id);
+        return _sortedTagRefs([...without, tag.toRef()]);
+      },
+    );
+
+    return tag;
+  }
+
+  Future<void> detachTag(String recordingId, String tagId) async {
+    final container = ref.container;
+    final api = container.read(tagsApiClientProvider);
+    await api.detachTag(recordingId, tagId);
+
+    final removed = await _updateRecordingTagsLocally(
+      recordingId,
+      (existing) => existing.where((t) => t.id != tagId).toList(),
+    );
+
+    if (removed) {
+      final next = [
+        for (final t in _currentOrEmpty().tags)
+          t.id == tagId
+              ? t.copyWith(recordingCount: t.recordingCount > 0 ? t.recordingCount - 1 : 0)
+              : t,
+      ];
+      await _commitTags(next);
+    }
+  }
+
+  /// Updates a recording's `tags` on disk (native), in [recordingProvider], and
+  /// in [rawMediaListProvider]. Returns `true` if the tag list actually changed.
+  Future<bool> _updateRecordingTagsLocally(
+    String recordingId,
+    List<TagRef> Function(List<TagRef> existing) transform,
+  ) async {
+    final container = ref.container;
+    var changed = false;
+    List<TagRef>? resolvedTags;
+
+    if (container.exists(recordingProvider(recordingId))) {
+      final current = container.read(recordingProvider(recordingId)).value;
+      if (current != null) {
+        final nextTags = transform(current.tags);
+        changed = !listEquals(current.tags, nextTags);
+        resolvedTags = nextTags;
+        final updated = current.copyWith(tags: nextTags);
+        container.read(recordingProvider(recordingId).notifier).applyLocalRecording(updated);
+      }
+    }
+
+    if (!isTagsWebPlatform()) {
+      final sp = await container.read(storePlacesProvider.future);
+      if (sp.dataDir.isNotEmpty) {
+        final file = File(p.join(sp.recordings().path, recordingId));
+        if (file.existsSync()) {
+          await updateLocalJson(file, (json) {
+            final rec = RecordingInfo.fromJson(json);
+            final nextTags = resolvedTags ?? transform(rec.tags);
+            if (!listEquals(rec.tags, nextTags)) changed = true;
+            resolvedTags = nextTags;
+            rec.tags = nextTags;
+            return rec.toJson();
+          });
+        }
+      }
+    }
+
+    if (resolvedTags != null) {
+      container.read(rawMediaListProvider.notifier).updateRecordingTagsInMemory(recordingId, resolvedTags!);
+    } else {
+      final updatedInMemory = container.read(rawMediaListProvider.notifier).transformRecordingTagsInMemory(recordingId, transform);
+      if (updatedInMemory) changed = true;
+    }
+
+    return changed;
+  }
+}
