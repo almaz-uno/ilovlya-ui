@@ -103,6 +103,7 @@ class MediaListViewRiverpod extends ConsumerStatefulWidget {
 
 class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   StreamSubscription? _updatePullSubs;
+  Timer? _searchDebounce;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _screenFocusNode = FocusNode(debugLabel: 'recordings list');
@@ -154,6 +155,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _screenFocusNode.dispose();
     for (final node in _rowFocusNodes.values) {
@@ -164,10 +166,22 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   }
 
   void _onSearchChanged(String value) {
-    ref.read(searchPhraseProvider.notifier).setPhrase(value);
+    if (!mounted) return;
+    _searchDebounce?.cancel();
+    if (_searchController.text != value) return;
+    if (value.isEmpty) {
+      ref.read(searchPhraseProvider.notifier).setPhrase('');
+      return;
+    }
+    _searchDebounce = Timer(_searchDebouncePeriod, () {
+      if (!mounted) return;
+      if (_searchController.text != value) return;
+      ref.read(searchPhraseProvider.notifier).setPhrase(value);
+    });
   }
 
   void _clearSearchInput() {
+    _searchDebounce?.cancel();
     _searchController.clear();
   }
 
@@ -378,7 +392,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                 title: AnimatedSearchBar(
                   label: AppLocalizations.of(context)!.search,
                   controller: _searchController,
-                  duration: _searchDebouncePeriod,
+                  duration: Duration.zero,
                   labelAlignment: Alignment.centerLeft,
                   onClose: _screenFocusNode.requestFocus,
                   searchStyle: TextStyle(

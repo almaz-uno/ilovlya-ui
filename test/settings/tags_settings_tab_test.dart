@@ -175,6 +175,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(createdSingle, 'Podcasts');
 
+    // Newline-separated paste preserves newlines and submits batch create.
+    await tester.enterText(addField, 'Alpha\nBeta');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(batchCreated, ['Alpha', 'Beta']);
+
     // Open EN "Add starter set", uncheck 2 items, submit -> calls batch with 4 checked names.
     await tester.tap(find.text('Add starter set'));
     await tester.pumpAndSettle();

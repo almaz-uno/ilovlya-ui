@@ -15,6 +15,7 @@ import '../settings/settings_provider.dart';
 import '../utils/logger_provider.dart';
 import 'api_riverpod.dart';
 import 'directories_riverpod.dart';
+import 'exceptions.dart';
 import 'local_json.dart';
 import 'recording_riverpod.dart';
 import 'tags_riverpod.dart';
@@ -342,9 +343,17 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       } catch (e, s) {
         AppLoggers.media.w('Tag catalog refresh after list refresh failed', error: e, stackTrace: s);
       }
+    } on HttpStatusError {
+      // HTTP error (e.g., 401/500) already logged by _pullFromServer*. Keep
+      // cached data without falsely marking tags offline.
     } catch (_) {
-      // _pullFromServer* already logged the failure. Keep cached data and do
-      // not let a periodic or fire-and-forget refresh escape unhandled.
+      // Network/timeout/parse failure: keep cached data and mark tag catalog
+      // offline so mutation controls reflect lost connectivity on native.
+      try {
+        await container.read(tagsProvider.notifier).markOffline();
+      } catch (_) {
+        // Ignore if container was disposed mid-refresh.
+      }
     }
   }
 

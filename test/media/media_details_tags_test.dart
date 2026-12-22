@@ -229,6 +229,11 @@ void main() {
     expect(attachCalls, 0);
     expect(attachByNameCalls, 0);
 
+    // Typing an already-attached tag name ('News') must NOT offer 'Create "News"'.
+    await tester.enterText(field, 'News');
+    await tester.pump();
+    expect(find.text('Create "News"'), findsNothing);
+
     // Close picker via Cancel.
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();

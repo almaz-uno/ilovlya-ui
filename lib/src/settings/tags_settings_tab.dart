@@ -305,6 +305,9 @@ class _TagsSettingsTabState extends ConsumerState<TagsSettingsTab> {
                 child: TextField(
                   controller: _addController,
                   enabled: canMutate,
+                  minLines: 1,
+                  maxLines: 3,
+                  textInputAction: TextInputAction.done,
                   decoration: InputDecoration(
                     hintText: l10n.addTagsHint,
                     errorText: _addErrorText,

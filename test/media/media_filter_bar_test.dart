@@ -212,4 +212,66 @@ void main() {
     expect(find.widgetWithText(FilterChip, 'Seen'), findsOneWidget);
     expect(find.widgetWithText(FilterChip, 'Server'), findsOneWidget);
   });
+
+  testWidgets('debounces search by 150 ms, resists Clear filters race, and disposes cleanly with pending debounce', (tester) async {
+    final recordings = [
+      RecordingInfo(
+        id: 'r1',
+        title: 'Alpha Video',
+        extractor: 'youtube',
+        mediaKind: 'video',
+        duration: 60,
+        thumbnailUrl: 'thumb:1',
+      ),
+      RecordingInfo(
+        id: 'r2',
+        title: 'Beta Audio',
+        extractor: 'telegram',
+        mediaKind: 'audio',
+        duration: 60,
+        thumbnailUrl: 'thumb:2',
+      ),
+    ];
+
+    await tester.pumpWidget(buildApp(
+      recordings: recordings,
+      tagsState: const TagsState(supported: true),
+    ));
+    await tester.pumpAndSettle();
+
+    // Open search bar and type 'Alpha'.
+    await tester.tap(find.text('Search...'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextFormField);
+    expect(field, findsOneWidget);
+
+    await tester.enterText(field, 'Alpha');
+    // At 100 ms (< 150 ms debounce), both items are still shown.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Beta Audio'), findsOneWidget);
+
+    // After another 100 ms (> 150 ms total), debounce fires and filters to Alpha.
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.textContaining('Alpha Video'), findsOneWidget);
+    expect(find.textContaining('Beta Audio'), findsNothing);
+
+    // Clear/Reset race: scroll Clear filters into view first, then type 'Beta' and tap Clear within 50 ms (< 150 ms).
+    final clearChip = find.widgetWithText(ActionChip, 'Clear filters');
+    await tester.ensureVisible(clearChip);
+    await tester.pump();
+    await tester.enterText(field, 'Beta');
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(clearChip);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(find.textContaining('Alpha Video'), findsOneWidget);
+    expect(find.textContaining('Beta Audio'), findsOneWidget);
+
+    // Dispose cleanly while a debounce timer is pending.
+    await tester.enterText(field, 'Alpha');
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 250));
+  });
 }

@@ -119,20 +119,22 @@ class MediaFilterBar extends ConsumerWidget {
                 ),
               ),
           ],
-          child: IgnorePointer(
-            child: FilterChip(
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              label: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(filter.extractor ?? l10n.filterExtractor),
-                  const SizedBox(width: 2),
-                  const Icon(Icons.arrow_drop_down, size: 16),
-                ],
+          child: ExcludeFocus(
+            child: IgnorePointer(
+              child: FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(filter.extractor ?? l10n.filterExtractor),
+                    const SizedBox(width: 2),
+                    const Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+                selected: filter.extractor != null,
+                onSelected: (_) {},
               ),
-              selected: filter.extractor != null,
-              onSelected: (_) {},
             ),
           ),
         ),

@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:ilovlya/src/api/api_riverpod.dart';
 import 'package:ilovlya/src/api/directories_riverpod.dart';
+import 'package:ilovlya/src/api/exceptions.dart';
 import 'package:ilovlya/src/api/media_list_riverpod.dart';
 import 'package:ilovlya/src/api/recording_riverpod.dart';
 import 'package:ilovlya/src/api/tags_riverpod.dart';
@@ -227,6 +229,123 @@ void main() {
         jsonDecode(File(p.join(places.recordings().path, 'r2')).readAsStringSync()) as Map<String, dynamic>,
       );
       expect(diskR2.tags, isEmpty);
+    }, () => client);
+  });
+
+  test('refreshFromServer called before build completes preserves disk-cached tags when offline', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'CachedTag', 'recording_count': 2},
+      ],
+    }));
+
+    final client = MockClient((req) async => throw http.ClientException('offline'));
+    await http.runWithClient(() async {
+      final c = makeContainer();
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+
+      // Invoke refreshFromServer immediately without awaiting tagsProvider.future first.
+      await c.read(tagsProvider.notifier).refreshFromServer();
+
+      final state = c.read(tagsProvider).requireValue;
+      expect(state.isOffline, isTrue);
+      expect(state.supported, isTrue);
+      expect(state.tags.map((t) => t.name), ['CachedTag']);
+    }, () => client);
+  });
+
+  test('native offline rawMediaListProvider.refreshFromServer marks tagsProvider offline while preserving cached tags', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'News', 'recording_count': 1},
+      ],
+    }));
+    writeRecording(RecordingInfo(id: 'r1', title: 'Clip 1', tags: const [TagRef(id: 't1', name: 'News')]));
+
+    final c = createTestProviderContainer(overrides: [
+      storePlacesProvider.overrideWith((ref) async => places),
+      settingsProvider.overrideWith(
+        () => _TestSettings(
+          Settings(
+            serverUrl: 'https://server.test',
+            token: 'tok',
+            dataStorageDirectory: places.dataDir,
+            mediaStorageDirectory: places.mediaDir,
+          ),
+        ),
+      ),
+      listRecordingsProvider(0, MediaListNotifier.limit).overrideWith(
+        (ref) async => throw http.ClientException('network unreachable'),
+      ),
+    ]);
+    addTearDown(c.dispose);
+    c.listen(tagsProvider, (_, _) {});
+    c.listen(rawMediaListProvider, (_, _) {});
+    await c.read(tagsProvider.future);
+    await c.read(rawMediaListProvider.future);
+    expect(c.read(tagsProvider).requireValue.isOffline, isFalse);
+
+    await c.read(rawMediaListProvider.notifier).refreshFromServer();
+
+    final tagsState = c.read(tagsProvider).requireValue;
+    expect(tagsState.isOffline, isTrue);
+    expect(tagsState.supported, isTrue);
+    expect(tagsState.tags.map((t) => t.name), ['News']);
+  });
+
+  test('mutation network error marks offline; 404 marks unsupported only on collection endpoints', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'News', 'recording_count': 0},
+      ],
+    }));
+
+    var mode = 'delete_404';
+    final client = MockClient((req) async {
+      if (mode == 'delete_404' && req.method == 'DELETE' && req.url.path == '/api/tags/t1') {
+        return http.Response('{"message":"not found"}', 404);
+      }
+      if (mode == 'offline') {
+        throw http.ClientException('connection reset');
+      }
+      if (mode == 'create_404' && req.method == 'POST' && req.url.path == '/api/tags') {
+        return http.Response('{"message":"not found"}', 404);
+      }
+      return http.Response('', 500);
+    });
+
+    await http.runWithClient(() async {
+      final c = makeContainer();
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+      await c.read(tagsProvider.future);
+
+      // 404 on /api/tags/{id} means missing entity, NOT unsupported server.
+      await expectLater(
+        c.read(tagsProvider.notifier).deleteTag('t1'),
+        throwsA(isA<HttpStatusError>().having((e) => e.isNotFound, 'isNotFound', isTrue)),
+      );
+      expect(c.read(tagsProvider).requireValue.supported, isTrue);
+      expect(c.read(tagsProvider).requireValue.isOffline, isFalse);
+
+      // Network error during mutation marks offline before rethrowing.
+      mode = 'offline';
+      await expectLater(
+        c.read(tagsProvider.notifier).createTag('Music'),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(c.read(tagsProvider).requireValue.isOffline, isTrue);
+      expect(c.read(tagsProvider).requireValue.supported, isTrue);
+
+      // 404 on collection POST /api/tags marks supported=false.
+      mode = 'create_404';
+      await expectLater(
+        c.read(tagsProvider.notifier).createTag('Music'),
+        throwsA(isA<HttpStatusError>().having((e) => e.isNotFound, 'isNotFound', isTrue)),
+      );
+      expect(c.read(tagsProvider).requireValue.supported, isFalse);
+      expect(c.read(tagsProvider).requireValue.isOffline, isFalse);
     }, () => client);
   });
 }

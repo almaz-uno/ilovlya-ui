@@ -153,7 +153,7 @@ class TagsNotifier extends _$TagsNotifier {
     final settings = await container.read(settingsProvider.future);
     if (settings.token.isEmpty) return;
     final api = container.read(tagsApiClientProvider);
-    final current = state.value ?? const TagsState();
+    final current = state.value ?? await future.catchError((_) => const TagsState());
     StorePlaces? sp;
     if (!isTagsWebPlatform()) {
       sp = await container.read(storePlacesProvider.future);
@@ -161,6 +161,36 @@ class TagsNotifier extends _$TagsNotifier {
     final next = await _fetchFromServer(api, fallback: current, places: sp);
     if (ref.mounted) {
       state = AsyncValue.data(next);
+    }
+  }
+
+  /// Marks the tag catalog offline while preserving cached [TagsState.tags] and
+  /// [TagsState.supported].
+  Future<void> markOffline() async {
+    final current = state.value ?? await future.catchError((_) => const TagsState());
+    if (!ref.mounted) return;
+    if (!current.isOffline) {
+      state = AsyncValue.data(current.copyWith(isOffline: true));
+    }
+  }
+
+  Future<T> _runMutation<T>(
+    Future<T> Function() action, {
+    bool markUnsupportedOn404 = false,
+  }) async {
+    try {
+      return await action();
+    } on HttpStatusError catch (e) {
+      if (markUnsupportedOn404 && e.isNotFound) {
+        final current = state.value ?? await future.catchError((_) => const TagsState());
+        if (ref.mounted) {
+          state = AsyncValue.data(current.copyWith(supported: false, isOffline: false));
+        }
+      }
+      rethrow;
+    } catch (_) {
+      await markOffline();
+      rethrow;
     }
   }
 
@@ -185,7 +215,10 @@ class TagsNotifier extends _$TagsNotifier {
   Future<Tag> createTag(String rawName) async {
     final name = TagNameValidator.normalize(rawName);
     final api = ref.read(tagsApiClientProvider);
-    final created = await api.createTag(name);
+    final created = await _runMutation(
+      () => api.createTag(name),
+      markUnsupportedOn404: true,
+    );
     final current = _currentOrEmpty().tags;
     final next = [
       for (final t in current)
@@ -199,7 +232,10 @@ class TagsNotifier extends _$TagsNotifier {
   Future<List<Tag>> createTagsBatch(List<String> rawNames) async {
     final names = [for (final n in rawNames) TagNameValidator.normalize(n)];
     final api = ref.read(tagsApiClientProvider);
-    final resolved = await api.createTagsBatch(names);
+    final resolved = await _runMutation(
+      () => api.createTagsBatch(names),
+      markUnsupportedOn404: true,
+    );
     final byId = <String, Tag>{
       for (final t in _currentOrEmpty().tags) t.id: t,
       for (final t in resolved) t.id: t,
@@ -212,7 +248,7 @@ class TagsNotifier extends _$TagsNotifier {
     final name = TagNameValidator.normalize(rawName);
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    final updated = await api.renameTag(id, name);
+    final updated = await _runMutation(() => api.renameTag(id, name));
     final current = _currentOrEmpty().tags;
     final next = [
       for (final t in current) t.id == id ? updated : t,
@@ -226,7 +262,7 @@ class TagsNotifier extends _$TagsNotifier {
   Future<void> deleteTag(String id) async {
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    await api.deleteTag(id);
+    await _runMutation(() => api.deleteTag(id));
     final next = _currentOrEmpty().tags.where((t) => t.id != id).toList();
     await _commitTags(next);
     container.read(mediaListFilterProvider.notifier).removeTagIds({id});
@@ -236,7 +272,10 @@ class TagsNotifier extends _$TagsNotifier {
   Future<List<String>> deleteTagsBatch(List<String> ids) async {
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    final deletedIds = await api.deleteTagsBatch(ids);
+    final deletedIds = await _runMutation(
+      () => api.deleteTagsBatch(ids),
+      markUnsupportedOn404: true,
+    );
     final deletedSet = deletedIds.toSet();
     final next = _currentOrEmpty().tags.where((t) => !deletedSet.contains(t.id)).toList();
     await _commitTags(next);
@@ -250,7 +289,7 @@ class TagsNotifier extends _$TagsNotifier {
   Future<void> attachTag(String recordingId, Tag tag) async {
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    await api.attachTag(recordingId, tag.id);
+    await _runMutation(() => api.attachTag(recordingId, tag.id));
 
     final added = await _updateRecordingTagsLocally(
       recordingId,
@@ -276,7 +315,7 @@ class TagsNotifier extends _$TagsNotifier {
     final name = TagNameValidator.normalize(rawName);
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    final tag = await api.attachTagByName(recordingId, name);
+    final tag = await _runMutation(() => api.attachTagByName(recordingId, name));
 
     final current = _currentOrEmpty().tags;
     final next = [
@@ -300,7 +339,7 @@ class TagsNotifier extends _$TagsNotifier {
   Future<void> detachTag(String recordingId, String tagId) async {
     final container = ref.container;
     final api = container.read(tagsApiClientProvider);
-    await api.detachTag(recordingId, tagId);
+    await _runMutation(() => api.detachTag(recordingId, tagId));
 
     final removed = await _updateRecordingTagsLocally(
       recordingId,

@@ -41,6 +41,7 @@ Future<TagPickerSelection?> showTagPicker({
   required RecordingInfo recording,
 }) {
   final attachedIds = {for (final t in recording.tags) t.id};
+  final attachedNames = {for (final t in recording.tags) t.name.toLowerCase()};
   final isMobile = UniversalPlatform.isAndroid || UniversalPlatform.isIOS;
 
   if (isMobile) {
@@ -53,6 +54,7 @@ Future<TagPickerSelection?> showTagPicker({
         ),
         child: _TagPickerBody(
           attachedTagIds: attachedIds,
+          attachedTagNames: attachedNames,
           isDialog: false,
         ),
       ),
@@ -69,6 +71,7 @@ Future<TagPickerSelection?> showTagPicker({
           width: 360,
           child: _TagPickerBody(
             attachedTagIds: attachedIds,
+            attachedTagNames: attachedNames,
             isDialog: true,
           ),
         ),
@@ -86,10 +89,12 @@ Future<TagPickerSelection?> showTagPicker({
 class _TagPickerBody extends ConsumerStatefulWidget {
   const _TagPickerBody({
     required this.attachedTagIds,
+    required this.attachedTagNames,
     required this.isDialog,
   });
 
   final Set<String> attachedTagIds;
+  final Set<String> attachedTagNames;
   final bool isDialog;
 
   @override
@@ -117,6 +122,10 @@ class _TagPickerBodyState extends ConsumerState<_TagPickerBody> {
 
     final normalized = TagNameValidator.normalize(raw);
     final lower = normalized.toLowerCase();
+    if (widget.attachedTagNames.contains(lower)) {
+      Navigator.of(context).pop();
+      return;
+    }
     for (final tag in unattachedTags) {
       if (tag.name.toLowerCase() == lower) {
         Navigator.of(context).pop(TagPickerSelection.existing(tag));
@@ -140,9 +149,11 @@ class _TagPickerBodyState extends ConsumerState<_TagPickerBody> {
         : unattached.where((t) => t.name.toLowerCase().contains(query)).toList();
 
     final normalizedInput = TagNameValidator.normalize(_controller.text);
-    final hasExactMatch = unattached.any(
-      (t) => t.name.toLowerCase() == normalizedInput.toLowerCase(),
-    );
+    final lowerInput = normalizedInput.toLowerCase();
+    final hasExactMatch = tagsState.tags.any(
+          (t) => t.name.toLowerCase() == lowerInput,
+        ) ||
+        widget.attachedTagNames.contains(lowerInput);
     final canCreateOption = normalizedInput.isNotEmpty && !hasExactMatch;
 
     return Padding(
