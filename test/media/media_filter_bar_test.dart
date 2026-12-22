@@ -76,28 +76,11 @@ void main() {
     mediaListPlayerPlaying = () => false;
   });
 
-  Widget buildApp({
-    required List<RecordingInfo> recordings,
-    required TagsState tagsState,
-    Settings? settings,
-  }) =>
-      ProviderScope(
-        retry: disableProviderRetry,
-        overrides: [
-          settingsProvider.overrideWith(() => _Settings(settings)),
-          localDTProvider.overrideWith(_LocalDT.new),
-          rawMediaListProvider.overrideWith(() => _RawList(recordings)),
-          tagsProvider.overrideWith(() => _Tags(tagsState)),
-          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
-          for (final r in recordings)
-            thumbnailDataProvider(r.thumbnailUrl).overrideWith(_Thumb.new),
-        ],
-        child: const MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: MediaListViewRiverpod(),
-        ),
-      );
+  const mediaListApp = MaterialApp(
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: MediaListViewRiverpod(),
+  );
 
   testWidgets('renders MediaFilterBar above RefreshIndicator, caps row tags at 3 + overflow, and resets session filters', (tester) async {
     final recordings = [
@@ -127,19 +110,34 @@ void main() {
       ),
     ];
 
-    await tester.pumpWidget(buildApp(
-      recordings: recordings,
-      tagsState: const TagsState(
-        supported: true,
-        tags: [
-          Tag(id: 't1', name: 'Alpha', recordingCount: 1),
-          Tag(id: 't2', name: 'Beta', recordingCount: 1),
-          Tag(id: 't3', name: 'Gamma', recordingCount: 1),
-          Tag(id: 't4', name: 'Delta', recordingCount: 1),
-          Tag(id: 't5', name: 'Epsilon', recordingCount: 1),
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(() => _Settings(null)),
+          localDTProvider.overrideWith(_LocalDT.new),
+          rawMediaListProvider.overrideWith(() => _RawList(recordings)),
+          tagsProvider.overrideWith(
+            () => _Tags(
+              const TagsState(
+                supported: true,
+                tags: [
+                  Tag(id: 't1', name: 'Alpha', recordingCount: 1),
+                  Tag(id: 't2', name: 'Beta', recordingCount: 1),
+                  Tag(id: 't3', name: 'Gamma', recordingCount: 1),
+                  Tag(id: 't4', name: 'Delta', recordingCount: 1),
+                  Tag(id: 't5', name: 'Epsilon', recordingCount: 1),
+                ],
+              ),
+            ),
+          ),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          for (final r in recordings)
+            thumbnailDataProvider(r.thumbnailUrl).overrideWith(_Thumb.new),
         ],
+        child: mediaListApp,
       ),
-    ));
+    );
     await tester.pumpAndSettle();
 
     // MediaFilterBar is positioned above RefreshIndicator.
@@ -201,10 +199,21 @@ void main() {
       ),
     ];
 
-    await tester.pumpWidget(buildApp(
-      recordings: recordings,
-      tagsState: const TagsState(supported: false),
-    ));
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(() => _Settings(null)),
+          localDTProvider.overrideWith(_LocalDT.new),
+          rawMediaListProvider.overrideWith(() => _RawList(recordings)),
+          tagsProvider.overrideWith(() => _Tags(const TagsState(supported: false))),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          for (final r in recordings)
+            thumbnailDataProvider(r.thumbnailUrl).overrideWith(_Thumb.new),
+        ],
+        child: mediaListApp,
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.widgetWithText(FilterChip, 'Audio'), findsNothing);
@@ -233,10 +242,21 @@ void main() {
       ),
     ];
 
-    await tester.pumpWidget(buildApp(
-      recordings: recordings,
-      tagsState: const TagsState(supported: true),
-    ));
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(() => _Settings(null)),
+          localDTProvider.overrideWith(_LocalDT.new),
+          rawMediaListProvider.overrideWith(() => _RawList(recordings)),
+          tagsProvider.overrideWith(() => _Tags(const TagsState(supported: true))),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          for (final r in recordings)
+            thumbnailDataProvider(r.thumbnailUrl).overrideWith(_Thumb.new),
+        ],
+        child: mediaListApp,
+      ),
+    );
     await tester.pumpAndSettle();
 
     // Open search bar and type 'Alpha'.

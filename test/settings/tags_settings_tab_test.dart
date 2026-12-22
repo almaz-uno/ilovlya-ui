@@ -86,28 +86,12 @@ class _SpyTagsNotifier extends TagsNotifier {
   }
 }
 
-Widget _settingsApp({
-  required _SpyTagsNotifier tagsNotifier,
-  Locale locale = const Locale('en'),
-}) =>
-    ProviderScope(
-      retry: disableProviderRetry,
-      overrides: [
-        settingsProvider.overrideWith(_TestSettings.new),
-        tagsProvider.overrideWith(() => tagsNotifier),
-        getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
-        appVersionProvider.overrideWith((ref) async => '3.15.0'),
-        localMediaHousekeeperProvider.overrideWith(_TestHousekeeper.new),
-        localDataProvider.overrideWith(_TestLocalData.new),
-        storePlacesProvider.overrideWith((ref) async => StorePlaces(dataDir: '', mediaDir: '')),
-        mediaDirsProvider.overrideWith((ref) async => const []),
-      ],
-      child: MaterialApp(
-        locale: locale,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: const SettingsView(),
-      ),
+Widget _settingsMaterialApp({Locale locale = const Locale('en')}) =>
+    MaterialApp(
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: const SettingsView(),
     );
 
 void main() {
@@ -149,7 +133,22 @@ void main() {
       },
     );
 
-    await tester.pumpWidget(_settingsApp(tagsNotifier: tagsNotifier, locale: const Locale('en')));
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(_TestSettings.new),
+          tagsProvider.overrideWith(() => tagsNotifier),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          appVersionProvider.overrideWith((ref) async => '3.15.0'),
+          localMediaHousekeeperProvider.overrideWith(_TestHousekeeper.new),
+          localDataProvider.overrideWith(_TestLocalData.new),
+          storePlacesProvider.overrideWith((ref) async => StorePlaces(dataDir: '', mediaDir: '')),
+          mediaDirsProvider.overrideWith((ref) async => const []),
+        ],
+        child: _settingsMaterialApp(locale: const Locale('en')),
+      ),
+    );
     await tester.pumpAndSettle();
 
     // 4th tab "Tags" with Icons.label is present.
@@ -246,7 +245,22 @@ void main() {
       },
     );
 
-    await tester.pumpWidget(_settingsApp(tagsNotifier: tagsNotifier, locale: const Locale('ru')));
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(_TestSettings.new),
+          tagsProvider.overrideWith(() => tagsNotifier),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          appVersionProvider.overrideWith((ref) async => '3.15.0'),
+          localMediaHousekeeperProvider.overrideWith(_TestHousekeeper.new),
+          localDataProvider.overrideWith(_TestLocalData.new),
+          storePlacesProvider.overrideWith((ref) async => StorePlaces(dataDir: '', mediaDir: '')),
+          mediaDirsProvider.overrideWith((ref) async => const []),
+        ],
+        child: _settingsMaterialApp(locale: const Locale('ru')),
+      ),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Теги'));
@@ -271,7 +285,22 @@ void main() {
       const TagsState(supported: false, tags: [Tag(id: 't1', name: 'Cached', recordingCount: 1)]),
     );
 
-    await tester.pumpWidget(_settingsApp(tagsNotifier: unsupportedNotifier));
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(_TestSettings.new),
+          tagsProvider.overrideWith(() => unsupportedNotifier),
+          getTenantProvider.overrideWith((ref) async => Tenant(id: 't', telegramId: 1)),
+          appVersionProvider.overrideWith((ref) async => '3.15.0'),
+          localMediaHousekeeperProvider.overrideWith(_TestHousekeeper.new),
+          localDataProvider.overrideWith(_TestLocalData.new),
+          storePlacesProvider.overrideWith((ref) async => StorePlaces(dataDir: '', mediaDir: '')),
+          mediaDirsProvider.overrideWith((ref) async => const []),
+        ],
+        child: _settingsMaterialApp(),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Tags'));
     await tester.pumpAndSettle();

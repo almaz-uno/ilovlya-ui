@@ -214,7 +214,7 @@ class TagsNotifier extends _$TagsNotifier {
 
   Future<Tag> createTag(String rawName) async {
     final name = TagNameValidator.normalize(rawName);
-    final api = ref.read(tagsApiClientProvider);
+    final api = ref.container.read(tagsApiClientProvider);
     final created = await _runMutation(
       () => api.createTag(name),
       markUnsupportedOn404: true,
@@ -231,7 +231,7 @@ class TagsNotifier extends _$TagsNotifier {
 
   Future<List<Tag>> createTagsBatch(List<String> rawNames) async {
     final names = [for (final n in rawNames) TagNameValidator.normalize(n)];
-    final api = ref.read(tagsApiClientProvider);
+    final api = ref.container.read(tagsApiClientProvider);
     final resolved = await _runMutation(
       () => api.createTagsBatch(names),
       markUnsupportedOn404: true,
