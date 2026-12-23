@@ -336,10 +336,10 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
   Future<void> refreshFromServer() async {
     final container = ref.container;
     final tagsNotifier = container.read(tagsProvider.notifier);
-    final startTagEpoch = tagsNotifier.mutationEpoch;
+    final startTagEpoch = tagsNotifier.currentMutationEpoch();
     bool isTagsEpochFresh() =>
-        tagsNotifier.mutationEpoch == startTagEpoch &&
-        !tagsNotifier.hasInFlightMutation;
+        tagsNotifier.currentMutationEpoch() == startTagEpoch &&
+        !tagsNotifier.hasInFlightMutation();
 
     try {
       final List<RecordingInfo>? newList;

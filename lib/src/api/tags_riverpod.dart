@@ -75,10 +75,10 @@ class TagsNotifier extends _$TagsNotifier {
 
   /// Monotonic counter incremented on every completed tag mutation so concurrent
   /// catalog or recording-list refreshes can discard stale pre-mutation snapshots.
-  int get mutationEpoch => _catalogEpoch;
+  int currentMutationEpoch() => _catalogEpoch;
 
   /// Whether any tag mutation HTTP request is currently in flight.
-  bool get hasInFlightMutation => _inFlightMutations > 0;
+  bool hasInFlightMutation() => _inFlightMutations > 0;
 
   @override
   Future<TagsState> build() async {
