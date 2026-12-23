@@ -9,6 +9,17 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.16.0] - 2026-12-23
+
+.Added
+- User-managed media tags and unified multi-facet filtering (`006-media-tags`): a horizontal filter strip in `MediaListView` combines system facets (`Seen`, `Hidden`, `Local`, `Server`, `Audio`, `Video`, `Extractor`), `Untagged`, and tenant-managed tags (OR within user tags, AND across facets, fuzzy search over tag names), while list rows show up to 3 compact tag chips plus a `+N` overflow badge (#60, #237, ilovlya#113)
+- Tag editing in `MediaDetailsView` (inline `InputChip`s with removal and `+ Tag` autocomplete / create-on-the-fly picker protected against 3 s periodic polling) and a 4th "Tags" tab in `SettingsView` with `recording_count`, single/multi add, localized EN/RU starter set (`News`/`новости`, `Films`/`кино`, `Commentary`/`публицистика`, `Entertainment`/`развлечения`, `Audiobooks`/`аудиокниги`, `Music`/`музыка`), rename with inline `409 Conflict` handling, and single/batch delete confirmations (#60, #237)
+- Telegram bot ingests UTF-16 `#hashtags` from message and caption entities (including multi-URL callback replies) and attaches them automatically with `source = 'telegram'` (ilovlya#113)
+
+.Changed
+- Decoupled `MediaListNotifier` raw cache from reactive filtering (`RawMediaListNotifier` / `MediaListFilterNotifier`) so filter and search toggles trigger zero disk reads on native and zero extra `GET /api/recordings` calls on Web; fixed Web `refreshFromServer()` and `withServerFile` filter parity (#237)
+- The server adds tenant-scoped `tags` and `recording_tags` tables plus persisted `recordings.media_kind` (with non-disruptive startup keyset backfill) via migration `20261222142703_media-tags`, applied before the new server image starts; older clients (`<= v3.15.0`) remain compatible, and the new client degrades gracefully against servers returning `404` on `/api/tags` (ilovlya#113, #237)
+
 == [3.15.0] - 2026-12-17
 
 .Added
