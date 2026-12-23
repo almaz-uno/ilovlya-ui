@@ -9,11 +9,175 @@ part of 'media_list_riverpod.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 
+@ProviderFor(MediaListFilterNotifier)
+final mediaListFilterProvider = MediaListFilterNotifierProvider._();
+
+final class MediaListFilterNotifierProvider
+    extends $NotifierProvider<MediaListFilterNotifier, MediaListFilter> {
+  MediaListFilterNotifierProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'mediaListFilterProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$mediaListFilterNotifierHash();
+
+  @$internal
+  @override
+  MediaListFilterNotifier create() => MediaListFilterNotifier();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(MediaListFilter value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<MediaListFilter>(value),
+    );
+  }
+}
+
+String _$mediaListFilterNotifierHash() =>
+    r'f0d83628b572b98c7c3724ad0cf0cee89dc6529c';
+
+abstract class _$MediaListFilterNotifier extends $Notifier<MediaListFilter> {
+  MediaListFilter build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<MediaListFilter, MediaListFilter>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<MediaListFilter, MediaListFilter>,
+              MediaListFilter,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// Cached unfiltered source of recordings. Decouples disk/Web I/O from
+/// reactive in-memory filtering in [MediaListNotifier].
+
+@ProviderFor(RawMediaListNotifier)
+final rawMediaListProvider = RawMediaListNotifierProvider._();
+
+/// Cached unfiltered source of recordings. Decouples disk/Web I/O from
+/// reactive in-memory filtering in [MediaListNotifier].
+final class RawMediaListNotifierProvider
+    extends $AsyncNotifierProvider<RawMediaListNotifier, List<RecordingInfo>> {
+  /// Cached unfiltered source of recordings. Decouples disk/Web I/O from
+  /// reactive in-memory filtering in [MediaListNotifier].
+  RawMediaListNotifierProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'rawMediaListProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$rawMediaListNotifierHash();
+
+  @$internal
+  @override
+  RawMediaListNotifier create() => RawMediaListNotifier();
+}
+
+String _$rawMediaListNotifierHash() =>
+    r'5b3707787605b8e3706c9bbaed59b00c15584679';
+
+/// Cached unfiltered source of recordings. Decouples disk/Web I/O from
+/// reactive in-memory filtering in [MediaListNotifier].
+
+abstract class _$RawMediaListNotifier
+    extends $AsyncNotifier<List<RecordingInfo>> {
+  FutureOr<List<RecordingInfo>> build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref =
+        this.ref as $Ref<AsyncValue<List<RecordingInfo>>, List<RecordingInfo>>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<AsyncValue<List<RecordingInfo>>, List<RecordingInfo>>,
+              AsyncValue<List<RecordingInfo>>,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// Distinct non-empty extractors present in [rawMediaListProvider], sorted
+/// case-insensitively.
+
+@ProviderFor(availableExtractors)
+final availableExtractorsProvider = AvailableExtractorsProvider._();
+
+/// Distinct non-empty extractors present in [rawMediaListProvider], sorted
+/// case-insensitively.
+
+final class AvailableExtractorsProvider
+    extends $FunctionalProvider<List<String>, List<String>, List<String>>
+    with $Provider<List<String>> {
+  /// Distinct non-empty extractors present in [rawMediaListProvider], sorted
+  /// case-insensitively.
+  AvailableExtractorsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'availableExtractorsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$availableExtractorsHash();
+
+  @$internal
+  @override
+  $ProviderElement<List<String>> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  List<String> create(Ref ref) {
+    return availableExtractors(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(List<String> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<List<String>>(value),
+    );
+  }
+}
+
+String _$availableExtractorsHash() =>
+    r'b5a440a4babf0c76274a3b482813d890c72c1b6c';
+
+/// Pure in-memory filtered and sorted projection of [rawMediaListProvider].
+
 @ProviderFor(MediaListNotifier)
 final mediaListProvider = MediaListNotifierProvider._();
 
+/// Pure in-memory filtered and sorted projection of [rawMediaListProvider].
 final class MediaListNotifierProvider
     extends $AsyncNotifierProvider<MediaListNotifier, List<RecordingInfo>> {
+  /// Pure in-memory filtered and sorted projection of [rawMediaListProvider].
   MediaListNotifierProvider._()
     : super(
         from: null,
@@ -33,7 +197,9 @@ final class MediaListNotifierProvider
   MediaListNotifier create() => MediaListNotifier();
 }
 
-String _$mediaListNotifierHash() => r'e7485b7666aec4f711d1df0aed30c0f673b81fcc';
+String _$mediaListNotifierHash() => r'765cfe07816f00d5a82fd72c1dbc94bf17d6e077';
+
+/// Pure in-memory filtered and sorted projection of [rawMediaListProvider].
 
 abstract class _$MediaListNotifier extends $AsyncNotifier<List<RecordingInfo>> {
   FutureOr<List<RecordingInfo>> build();
@@ -87,7 +253,7 @@ final class SearchPhraseNotifierProvider
 }
 
 String _$searchPhraseNotifierHash() =>
-    r'42b96e7dd059296b61c42cf26f1560b70989a910';
+    r'4f0aa95b06de981e363cc8e4b55420f6de581855';
 
 abstract class _$SearchPhraseNotifier extends $Notifier<String> {
   String build();

@@ -65,7 +65,7 @@ class _TestRecordingNotifier extends RecordingNotifier {
   Future<RecordingInfo> build(String recordingId) async => recording;
 
   @override
-  Future<void> refreshFromServer() async {
+  Future<void> refreshFromServer({bool Function()? shouldCommit}) async {
     await onRefresh?.call();
   }
 }

@@ -356,7 +356,7 @@ void main() {
               failures.add(e);
             }));
     for (var i = 0; i < 100; i++) {
-      c.invalidate(mediaListProvider);
+      c.invalidate(rawMediaListProvider);
       try {
         expect(
             (await c.read(mediaListProvider.future)).single.id, 'r1');

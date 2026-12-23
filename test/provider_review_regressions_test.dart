@@ -28,7 +28,7 @@ class _PlaybackDownloads extends PlaybackDownloads {
   Future<void> discard(String downloadId) async {}
 }
 
-class _RefreshableMediaList extends MediaListNotifier {
+class _RefreshableRawMediaList extends RawMediaListNotifier {
   @override
   Future<List<RecordingInfo>> build() async => [];
 }
@@ -102,7 +102,7 @@ void main() {
     final started = Completer<void>();
     final c = container(
       overrides: [
-        mediaListProvider.overrideWith(_RefreshableMediaList.new),
+        rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
         listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) {
           started.complete();
           return response.future;
@@ -131,7 +131,7 @@ void main() {
     final response = recording('r1', title: 'Server copy');
     final c = container(
       overrides: [
-        mediaListProvider.overrideWith(_RefreshableMediaList.new),
+        rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
         listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async => [response]),
       ],
     );

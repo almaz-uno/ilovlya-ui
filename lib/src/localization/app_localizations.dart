@@ -1789,6 +1789,294 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'? — show dialog help'**
   String get showDialogShortcutHelp;
+
+  /// Filter strip chip toggling seen recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Seen'**
+  String get filterSeen;
+
+  /// Filter strip chip toggling hidden recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Hidden'**
+  String get filterHidden;
+
+  /// Filter strip chip showing only locally downloaded recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Local'**
+  String get filterLocal;
+
+  /// Filter strip chip showing only recordings with a server file
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get filterServer;
+
+  /// Filter strip chip showing only audio recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Audio'**
+  String get filterAudio;
+
+  /// Filter strip chip showing only video recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Video'**
+  String get filterVideo;
+
+  /// Filter strip chip label for extractor filter
+  ///
+  /// In en, this message translates to:
+  /// **'Extractor'**
+  String get filterExtractor;
+
+  /// Option to clear the extractor filter
+  ///
+  /// In en, this message translates to:
+  /// **'All extractors'**
+  String get allExtractors;
+
+  /// Filter strip chip showing only untagged recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Untagged'**
+  String get filterUntagged;
+
+  /// Chip button clearing active session filters
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filters'**
+  String get clearFilters;
+
+  /// Button in empty library state resetting active session filters
+  ///
+  /// In en, this message translates to:
+  /// **'Reset filters'**
+  String get resetFilters;
+
+  /// Title of the Tags tab and tags section
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tags;
+
+  /// Action chip label to attach or create a tag on a recording
+  ///
+  /// In en, this message translates to:
+  /// **'+ Tag'**
+  String get addTag;
+
+  /// Title of the tag picker sheet or dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Add tag'**
+  String get addTagTitle;
+
+  /// Hint text for tag name input
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name'**
+  String get tagNameHint;
+
+  /// Option to create a new tag and attach it to the recording
+  ///
+  /// In en, this message translates to:
+  /// **'Create \"{name}\"'**
+  String createAndAttachTag(String name);
+
+  /// Tooltip for removing a tag from a recording
+  ///
+  /// In en, this message translates to:
+  /// **'Remove tag'**
+  String get removeTagTooltip;
+
+  /// Snackbar confirming tag attachment
+  ///
+  /// In en, this message translates to:
+  /// **'Tag added'**
+  String get tagAdded;
+
+  /// Snackbar confirming tag detachment
+  ///
+  /// In en, this message translates to:
+  /// **'Tag removed'**
+  String get tagRemoved;
+
+  /// Snackbar shown when a tag mutation fails
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to update tags: {error}'**
+  String tagMutationFailed(String error);
+
+  /// Validation error for empty tag name
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name cannot be empty'**
+  String get tagErrorEmpty;
+
+  /// Validation error for tag name longer than 50 Unicode runes
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name must be 50 characters or fewer'**
+  String get tagErrorTooLong;
+
+  /// Validation error for disallowed characters in a tag name
+  ///
+  /// In en, this message translates to:
+  /// **'Use only letters, numbers, spaces, hyphens, and underscores'**
+  String get tagErrorInvalidChars;
+
+  /// Inline error shown on HTTP 409 Conflict when creating or renaming a tag
+  ///
+  /// In en, this message translates to:
+  /// **'A tag with this name already exists'**
+  String get tagErrorDuplicate;
+
+  /// Notice shown when tag mutations are unavailable offline
+  ///
+  /// In en, this message translates to:
+  /// **'Offline — tag editing requires server connection'**
+  String get tagsOfflineNotice;
+
+  /// Notice shown when the server answers 404 to /api/tags
+  ///
+  /// In en, this message translates to:
+  /// **'Tags are not supported by this server version'**
+  String get tagsUnsupportedNotice;
+
+  /// Empty state text in Settings -> Tags
+  ///
+  /// In en, this message translates to:
+  /// **'No tags yet'**
+  String get noTagsYet;
+
+  /// Input placeholder for adding one or multiple tags in Settings -> Tags
+  ///
+  /// In en, this message translates to:
+  /// **'Add tag (or comma-separated list)'**
+  String get addTagsHint;
+
+  /// Button label to add tags
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get addButton;
+
+  /// Button opening the localized starter tag set picker
+  ///
+  /// In en, this message translates to:
+  /// **'Add starter set'**
+  String get addStarterSet;
+
+  /// Dialog title for choosing starter tags
+  ///
+  /// In en, this message translates to:
+  /// **'Starter tag set'**
+  String get starterSetTitle;
+
+  /// Helper text inside the starter tag set dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Choose tags to add to your library. Existing tags are kept untouched.'**
+  String get starterSetDescription;
+
+  /// Starter set tag: News
+  ///
+  /// In en, this message translates to:
+  /// **'News'**
+  String get starterTagNews;
+
+  /// Starter set tag: Films
+  ///
+  /// In en, this message translates to:
+  /// **'Films'**
+  String get starterTagFilms;
+
+  /// Starter set tag: Commentary
+  ///
+  /// In en, this message translates to:
+  /// **'Commentary'**
+  String get starterTagCommentary;
+
+  /// Starter set tag: Entertainment
+  ///
+  /// In en, this message translates to:
+  /// **'Entertainment'**
+  String get starterTagEntertainment;
+
+  /// Starter set tag: Audiobooks
+  ///
+  /// In en, this message translates to:
+  /// **'Audiobooks'**
+  String get starterTagAudiobooks;
+
+  /// Starter set tag: Music
+  ///
+  /// In en, this message translates to:
+  /// **'Music'**
+  String get starterTagMusic;
+
+  /// Dialog title for renaming a tag
+  ///
+  /// In en, this message translates to:
+  /// **'Rename tag'**
+  String get renameTag;
+
+  /// Action button to rename a tag
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get rename;
+
+  /// Dialog title or tooltip for deleting a tag
+  ///
+  /// In en, this message translates to:
+  /// **'Delete tag'**
+  String get deleteTag;
+
+  /// Confirm delete button
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get delete;
+
+  /// Toggle multi-select mode in Settings -> Tags
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get selectTags;
+
+  /// Batch delete button label in Settings -> Tags
+  ///
+  /// In en, this message translates to:
+  /// **'Delete selected ({count})'**
+  String deleteSelectedTags(int count);
+
+  /// Confirmation message when deleting a tag assigned to one or more recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Delete tag \"{name}\"? It will be detached from {count, plural, one{{count} recording} other{{count} recordings}}.'**
+  String deleteTagConfirmMessage(String name, int count);
+
+  /// Confirmation message when batch-deleting tags with assigned recordings
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {tagCount, plural, one{{tagCount} selected tag} other{{tagCount} selected tags}}? This will detach {linkCount, plural, one{{linkCount} recording link} other{{linkCount} recording links}}.'**
+  String deleteTagsBatchConfirmMessage(int tagCount, int linkCount);
+
+  /// Subtitle showing how many recordings carry a tag
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{0 recordings} one{{count} recording} other{{count} recordings}}'**
+  String tagRecordingsCount(int count);
+
+  /// Generic save button
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get save;
 }
 
 class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {

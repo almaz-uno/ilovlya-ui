@@ -59,7 +59,7 @@ class RecordingNotifier extends _$RecordingNotifier {
     }
   }
 
-  Future<RecordingInfo?> _pullFromServer() async {
+  Future<RecordingInfo?> _pullFromServer({bool Function()? shouldCommit}) async {
     final stopwatch = Stopwatch()..start();
     try {
       final container = ref.container;
@@ -67,6 +67,10 @@ class RecordingNotifier extends _$RecordingNotifier {
       final sp = await placesFuture;
       final recording = await container.refresh(getRecordingProvider(recordingId).future);
       if (recording.id != recordingId) throw const FormatException('Server returned a different recording ID');
+
+      // Guard against stale periodic polls overwriting an in-flight or just-finished
+      // mutation on disk, in provider state, or in rawMediaListProvider.
+      if (shouldCommit != null && !shouldCommit()) return null;
 
       final recordingFile = File(p.join(sp.recordings().path, recordingId));
       await writeLocalJson(recordingFile, recording.toJson());
@@ -80,18 +84,42 @@ class RecordingNotifier extends _$RecordingNotifier {
     }
   }
 
-  Future<void> refreshFromServer() async {
+  /// Refreshes this recording from the server.
+  ///
+  /// When [shouldCommit] is provided (periodic 3 s poll ticks), it is evaluated
+  /// after the HTTP response arrives and before writing `<dataDir>/recordings/<id>`,
+  /// updating [state], or invalidating [rawMediaListProvider]. Returning `false`
+  /// discards the stale response completely.
+  Future<void> refreshFromServer({bool Function()? shouldCommit}) async {
     final container = ref.container;
     if (!UniversalPlatform.isWeb) {
       try {
-        final newRecording = await _pullFromServer();
-        if (ref.mounted && newRecording != null) state = AsyncValue.data(newRecording);
+        final newRecording = await _pullFromServer(shouldCommit: shouldCommit);
+        if (shouldCommit != null && !shouldCommit()) return;
+        if (newRecording == null) return;
+        if (ref.mounted) state = AsyncValue.data(newRecording);
       } catch (_) {
         // The pull already logged the error. The local recording stays usable.
+        if (shouldCommit != null && !shouldCommit()) return;
+      }
+    } else {
+      try {
+        final newRecording = await container.refresh(getRecordingProvider(recordingId).future);
+        if (shouldCommit != null && !shouldCommit()) return;
+        if (ref.mounted) state = AsyncValue.data(newRecording);
+      } catch (_) {
+        if (shouldCommit != null && !shouldCommit()) return;
       }
     }
-    // Still need to invalidate the list for synchronization
-    container.invalidate(mediaListProvider);
+    // Synchronize the unfiltered library cache.
+    container.invalidate(rawMediaListProvider);
+  }
+
+  /// Updates the in-memory recording snapshot immediately after a local mutation
+  /// (e.g., tag attach/detach/rename/delete) without waiting for a server poll.
+  void applyLocalRecording(RecordingInfo updated) {
+    if (!ref.mounted) return;
+    state = AsyncValue.data(updated);
   }
 
   Future<void> putPosition(Duration? position, bool finished) async {

@@ -12,6 +12,7 @@ import 'directories_riverpod.dart';
 import 'local_download_task_riverpod.dart';
 import 'media_list_riverpod.dart';
 import 'recording_riverpod.dart';
+import 'tags_riverpod.dart';
 
 part 'housekeeper_riverpod.g.dart';
 
@@ -162,6 +163,7 @@ class LocalDataNotifier extends _$LocalDataNotifier {
     sp.thumbnails().createSync(recursive: true);
     sp.downloads().createSync(recursive: true);
     container.invalidate(localDataProvider);
+    container.invalidate(tagsProvider);
     // Not awaited: a failed pull must not fail the cleanup that has already been done.
     mediaList.refreshFromServer().catchError((Object e) {
       AppLoggers.media.w('Media list refresh after metadata cleanup failed: $e');

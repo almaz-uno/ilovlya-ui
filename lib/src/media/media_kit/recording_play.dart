@@ -753,7 +753,7 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
         Future.delayed(const Duration(milliseconds: 350), () {
           if (thumbnails != null) unawaited(thumbnails.captureLast());
           container.invalidate(recordingProvider(recId));
-          container.invalidate(mediaListProvider);
+          container.invalidate(rawMediaListProvider);
         });
       },
       child: Scaffold(

@@ -28,6 +28,10 @@ class HttpStatusError implements Exception {
     );
   }
 
+  bool get isNotFound => statusCode == 404;
+  bool get isConflict => statusCode == 409;
+  bool get isUnauthorized => statusCode == 401;
+
   @override
   String toString() {
     return "$message. $statusCode $reasonPhrase for $method $url";

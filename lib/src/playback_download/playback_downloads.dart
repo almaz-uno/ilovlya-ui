@@ -330,7 +330,7 @@ class PlaybackDownloads extends _$PlaybackDownloads {
       if (ref.exists(downloads)) ref.invalidate(downloads);
       final recording = recordingProvider(rid);
       if (ref.exists(recording)) ref.invalidate(recording);
-      if (ref.exists(mediaListProvider)) ref.invalidate(mediaListProvider);
+      if (ref.exists(rawMediaListProvider)) ref.invalidate(rawMediaListProvider);
       AppLoggers.download.i('Playback download of $id complete: ${s.source.file.finalPath}');
       if (!s.attached) unawaited(_drop(id));
     }

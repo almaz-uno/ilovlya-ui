@@ -35,7 +35,7 @@ class LocalDTNotifier extends _$LocalDTNotifier {
         case TaskStatusUpdate _:
           ldt.status = update.status;
           if (update.status.isFinalState) {
-            ref.invalidate(mediaListProvider);
+            ref.invalidate(rawMediaListProvider);
             ref.invalidate(downloadsProvider(update.task.taskId));
           }
         case TaskProgressUpdate _:

@@ -31,13 +31,19 @@ class StorePlaces {
     return Directory(dataDir);
   }
 
+  File tagsFile() {
+    return File(p.join(dataDir, "tags.json"));
+  }
+
   StorePlaces({
     required this.dataDir,
     required this.mediaDir,
   }) {
-    recordings().createSync(recursive: true);
-    downloads().createSync(recursive: true);
-    thumbnails().createSync(recursive: true);
+    if (dataDir.isNotEmpty) {
+      recordings().createSync(recursive: true);
+      downloads().createSync(recursive: true);
+      thumbnails().createSync(recursive: true);
+    }
   }
 }
 

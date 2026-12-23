@@ -65,7 +65,7 @@ class _Recording extends RecordingNotifier {
   Future<RecordingInfo> build(String recordingId) async => RecordingInfo(id: 'one', title: 'Jazz recording', thumbnailUrl: 'thumb:one');
 
   @override
-  Future<void> refreshFromServer() async {}
+  Future<void> refreshFromServer({bool Function()? shouldCommit}) async {}
 }
 
 class _Downloads extends DownloadsNotifier {

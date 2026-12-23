@@ -17,6 +17,7 @@ import '../api/thumbnail_riverpod.dart';
 import '../localization/app_localizations.dart';
 import '../keyboard_shortcuts.dart';
 import '../model/recording_info.dart';
+import '../model/tag.dart';
 import '../settings/settings_provider.dart';
 import '../settings/settings_view.dart';
 import '../utils/logger_provider.dart';
@@ -24,6 +25,7 @@ import 'format.dart';
 import 'intents.dart';
 import 'media_add.dart';
 import 'media_details.dart';
+import 'media_filter_bar.dart';
 import 'media_kit/audio_handler.dart';
 
 String mediaListErrorMessage(AppLocalizations l10n, Object? error) {
@@ -101,6 +103,7 @@ class MediaListViewRiverpod extends ConsumerStatefulWidget {
 
 class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   StreamSubscription? _updatePullSubs;
+  Timer? _searchDebounce;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _screenFocusNode = FocusNode(debugLabel: 'recordings list');
@@ -109,6 +112,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   final Map<String, FocusNode> _rowFocusNodes = {};
 
   static const _updatePullPeriod = Duration(seconds: 30);
+  static const _searchDebouncePeriod = Duration(milliseconds: 150);
 
   @override
   void initState() {
@@ -151,6 +155,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     _screenFocusNode.dispose();
     for (final node in _rowFocusNodes.values) {
@@ -158,6 +163,31 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
     }
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    if (!mounted) return;
+    _searchDebounce?.cancel();
+    if (_searchController.text != value) return;
+    if (value.isEmpty) {
+      ref.read(searchPhraseProvider.notifier).setPhrase('');
+      return;
+    }
+    _searchDebounce = Timer(_searchDebouncePeriod, () {
+      if (!mounted) return;
+      if (_searchController.text != value) return;
+      ref.read(searchPhraseProvider.notifier).setPhrase(value);
+    });
+  }
+
+  void _clearSearchInput() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+  }
+
+  void _resetSessionFilters() {
+    _clearSearchInput();
+    ref.read(mediaListFilterProvider.notifier).resetSessionFilters();
   }
 
   void _focusScreenWhenPointerLeavesSearch(PointerDownEvent event) {
@@ -237,6 +267,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   Widget build(BuildContext context) {
     final mediaList = ref.watch(mediaListProvider);
     final settings = ref.watch(settingsProvider);
+    final filter = ref.watch(mediaListFilterProvider);
     final primary = Theme.of(context).colorScheme.primary;
     final access = ref.watch(serverAccessProvider);
     // Without a token, or with one the server refused, the tenant is not asked for: the user is told to check the
@@ -361,57 +392,36 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                 title: AnimatedSearchBar(
                   label: AppLocalizations.of(context)!.search,
                   controller: _searchController,
+                  duration: Duration.zero,
                   labelAlignment: Alignment.centerLeft,
                   onClose: _screenFocusNode.requestFocus,
                   searchStyle: TextStyle(
                     color: Theme.of(context).colorScheme.onSurface),
                   cursorColor: Theme.of(context).colorScheme.primary,
-                  onChanged: (String value) {
-                    ref.read(searchPhraseProvider.notifier).setPhrase(value);
-                  },
+                  onChanged: _onSearchChanged,
                 ),
                 actions: [
                   IconButton(
                       icon: const Icon(Icons.refresh),
                       tooltip: AppLocalizations.of(context)!.refreshList,
                       onPressed: _refreshList),
-                  PopupMenuButton(
+                  PopupMenuButton<String>(
                       tooltip: AppLocalizations.of(context)!.moreOptions,
-                      icon: const Icon(Icons.more_vert),
+                      icon: Badge(
+                        isLabelVisible: filter.hasActiveSessionFilters,
+                        label: Text('${filter.activeFilterCount}'),
+                        child: const Icon(Icons.more_vert),
+                      ),
                       onSelected: (String choice) {
                         switch (choice) {
-                          case "seen":
-                            ref.read(settingsProvider.notifier).toggleShowSeen();
-                          case "hidden":
-                            ref.read(settingsProvider.notifier).toggleShowHidden();
                           case "sort_by_created_at":
                             ref.read(settingsProvider.notifier).updateSortBy("created_at");
                           case "sort_by_updated_at":
                             ref.read(settingsProvider.notifier).updateSortBy("updated_at");
-                          case "with_server_file":
-                            ref.read(settingsProvider.notifier).toggleWithServerFile();
-                          case "with_local_file":
-                            ref.read(settingsProvider.notifier).toggleWithLocalFile();
                         }
                       },
                       itemBuilder: (BuildContext context) {
                         var menuItems = <PopupMenuItem<String>>[];
-                        menuItems.add(
-                          PopupMenuItem<String>(
-                            value: "seen",
-                            child: Row(
-                              children: [
-                                Icon(settings.requireValue.showSeen ? Icons.check : null, color: primary),
-                                Flexible(child: Text(AppLocalizations.of(context)!.showSeen, style: TextStyle(color: primary)))
-                            ])));
-                        menuItems.add(
-                          PopupMenuItem<String>(
-                            value: "hidden",
-                            child: Row(
-                              children: [
-                                Icon(settings.requireValue.showHidden ? Icons.check : null, color: primary),
-                                Flexible(child: Text(AppLocalizations.of(context)!.showHidden, style: TextStyle(color: primary)))
-                            ])));
                         menuItems.add(
                           PopupMenuItem<String>(
                             value: "sort_by_created_at",
@@ -427,22 +437,6 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                               children: [
                                 Icon(settings.requireValue.sortBy == "updated_at" ? Icons.check : null, color: primary),
                                 Flexible(child: Text(AppLocalizations.of(context)!.sortByUpdated, style: TextStyle(color: primary)))
-                            ])));
-                        menuItems.add(
-                          PopupMenuItem<String>(
-                            value: "with_server_file",
-                            child: Row(
-                              children: [
-                                Icon(settings.requireValue.withServerFile ? Icons.flag_circle_outlined : null, color: primary),
-                                Flexible(child: Text(AppLocalizations.of(context)!.showOnlyWithServerFile, style: TextStyle(color: primary)))
-                            ])));
-                        menuItems.add(
-                          PopupMenuItem<String>(
-                            value: "with_local_file",
-                            child: Row(
-                              children: [
-                                Icon(settings.requireValue.withLocalFile ? Icons.download_done : null, color: primary),
-                                Flexible(child: Text(AppLocalizations.of(context)!.showOnlyWithLocalFile, style: TextStyle(color: primary)))
                             ])));
                         return menuItems;
                       }),
@@ -479,12 +473,21 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
               ),
               bottomNavigationBar: SafeArea(
                 child: Text(usageInfo, textAlign: TextAlign.center)),
-              body: RefreshIndicator(
-                onRefresh: _refreshList,
-                child: Stack(
-                  children: [
-                    if (mediaList.isLoading) const LinearProgressIndicator(),
-                    _buildRecordingsList(context, mediaList)]),
+              body: Column(
+                children: [
+                  MediaFilterBar(onClearSearch: _clearSearchInput),
+                  Expanded(
+                    child: RefreshIndicator(
+                      onRefresh: _refreshList,
+                      child: Stack(
+                        children: [
+                          if (mediaList.isLoading) const LinearProgressIndicator(),
+                          _buildRecordingsList(context, mediaList),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -505,7 +508,22 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
     }
 
     if (mediaList.requireValue.isEmpty) {
-    return Center(child: Text(AppLocalizations.of(context)!.noRecordingsCheckFilters));
+      final hasSessionFilters = ref.watch(mediaListFilterProvider.select((f) => f.hasActiveSessionFilters));
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(AppLocalizations.of(context)!.noRecordingsCheckFilters),
+            if (hasSessionFilters) ...[
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _resetSessionFilters,
+                child: Text(AppLocalizations.of(context)!.resetFilters),
+              ),
+            ],
+          ],
+        ),
+      );
     }
 
     final visibleIds = mediaList.requireValue.map((recording) => recording.id).toSet();
@@ -589,9 +607,20 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                 "${item.title} ∙ ${formatDuration(dur)}$viewedSrt",
                 style: TextStyle(color: selected ? Theme.of(context).colorScheme.primary : textColor),
               ),
-              subtitle: Text(
-                "${item.uploader} ∙ ${item.extractor} • ${formatDate(dt)} (${since(dt, true, Localizations.localeOf(context).languageCode)})",
-                style: TextStyle(color: subtitleColor),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    "${item.uploader} ∙ ${item.extractor} • ${formatDate(dt)} (${since(dt, true, Localizations.localeOf(context).languageCode)})",
+                    style: TextStyle(color: subtitleColor),
+                  ),
+                  if (item.tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4.0),
+                      child: _buildRowTagChips(context, item.tags, opacity),
+                    ),
+                ],
               ),
               trailing: right.isEmpty ? null : Wrap(children: right),
               onTap: () {
@@ -608,6 +637,38 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
           ),
         );
       },
+    );
+  }
+
+  /// Renders up to 3 compact Material Design 3 theme tag chips plus a `+N`
+  /// overflow badge following the row's seen/hidden [opacity].
+  Widget _buildRowTagChips(BuildContext context, List<TagRef> tags, double opacity) {
+    const maxVisible = 3;
+    final visible = tags.take(maxVisible).toList();
+    final overflow = tags.length - visible.length;
+    final colorScheme = Theme.of(context).colorScheme;
+    final bgColor = colorScheme.surfaceContainerHighest.withValues(alpha: opacity);
+    final fgColor = colorScheme.onSurfaceVariant.withValues(alpha: opacity);
+    final borderColor = colorScheme.outlineVariant.withValues(alpha: opacity);
+    final labelStyle = Theme.of(context).textTheme.labelSmall?.copyWith(color: fgColor);
+
+    Widget chip(String text) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(6.0),
+            border: Border.all(color: borderColor, width: 0.5),
+          ),
+          child: Text(text, style: labelStyle),
+        );
+
+    return Wrap(
+      spacing: 4.0,
+      runSpacing: 4.0,
+      children: [
+        for (final tag in visible) chip(tag.name),
+        if (overflow > 0) chip('+$overflow'),
+      ],
     );
   }
 }

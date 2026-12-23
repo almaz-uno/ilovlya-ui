@@ -78,7 +78,7 @@ final class LocalDataNotifierProvider
   LocalDataNotifier create() => LocalDataNotifier();
 }
 
-String _$localDataNotifierHash() => r'f17b378424b412f3879f6543e74ce4c43da60ae3';
+String _$localDataNotifierHash() => r'9a4c1310c07c80c2a7c34a67f7c32f9baaa6e19d';
 
 abstract class _$LocalDataNotifier extends $AsyncNotifier<int> {
   FutureOr<int> build();

@@ -23,9 +23,11 @@ import '../api/local_download_task_riverpod.dart';
 import '../api/directories_riverpod.dart';
 import '../api/recording_riverpod.dart';
 import '../api/recording_mutation_riverpod.dart';
+import '../api/tags_riverpod.dart';
 import '../model/download.dart';
 import '../model/local_download.dart';
 import '../model/recording_info.dart';
+import '../model/tag.dart';
 import '../playback_download/playback_downloads.dart';
 import '../settings/settings_provider.dart';
 import '../settings/settings_view.dart';
@@ -44,6 +46,7 @@ import 'media_kit/audio_handler.dart';
 import 'media_kit/recording_play.dart';
 import 'media_list.dart';
 import 'mpv.dart';
+import 'tag_picker_sheet.dart';
 
 String _formatDuration(Duration duration) {
   var positive = true;
@@ -105,6 +108,11 @@ const _mpvPlayer = "/app/bin/mpv";
   return (local, ready, playable, stale);
 }
 
+/// Whether the player plays: details are not polled meanwhile. Tests replace it,
+/// the player needing media_kit initialization.
+@visibleForTesting
+bool Function() mediaDetailsPlayerPlaying = () => MKPlayerHandler.player.state.playing;
+
 class MediaDetailsView extends ConsumerStatefulWidget {
   const MediaDetailsView({
     super.key,
@@ -164,11 +172,11 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     });
 
     _updatePullSubs = Stream.periodic(_updatePullPeriod).listen((event) {
-      if (MKPlayerHandler.player.state.playing) {
+      if (mediaDetailsPlayerPlaying()) {
         AppLoggers.ui.d('Skip pull details while playing');
         return;
       }
-      _pullRefresh();
+      _pullRefresh(force: false);
     });
   }
 
@@ -185,7 +193,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     setState(() {
       _showTables = true;
     });
-    _pullRefresh();
+    _pullRefresh(force: false);
     _adoptCastSession();
   }
 
@@ -221,7 +229,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
         await ref.read(unsetSeenProvider(recording.id).future);
       }
       if (!mounted) return;
-      await _pullRefresh();
+      await _pullRefresh(force: true);
     });
     } finally {
       if (mounted) setState(() => settingSeen = false);
@@ -241,10 +249,51 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
         await ref.read(unsetHiddenProvider(recording.id).future);
       }
       if (!mounted) return;
-      await _pullRefresh();
+      await _pullRefresh(force: true);
     });
     } finally {
       if (mounted) setState(() => settingHidden = false);
+    }
+  }
+
+  Future<void> _detachTag(RecordingInfo recording, TagRef tag) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await runRecordingMutation(ref, recording.id, RecordingMutation.tags, () async {
+        await ref.read(tagsProvider.notifier).detachTag(recording.id, tag.id);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(l10n.tagMutationFailed('$e'))),
+      );
+    }
+  }
+
+  Future<void> _openTagPicker(RecordingInfo recording) async {
+    final selection = await showTagPicker(
+      context: context,
+      ref: ref,
+      recording: recording,
+    );
+    if (selection == null || !mounted) return;
+
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await runRecordingMutation(ref, recording.id, RecordingMutation.tags, () async {
+        if (selection.existingTag != null) {
+          await ref.read(tagsProvider.notifier).attachTag(recording.id, selection.existingTag!);
+        } else if (selection.newTagName != null) {
+          await ref.read(tagsProvider.notifier).attachTagByName(recording.id, selection.newTagName!);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(l10n.tagMutationFailed('$e'))),
+      );
     }
   }
 
@@ -575,18 +624,45 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   (Download? local, Download? ready, Download? playable, Download? stale) _findAppropriateDownloads(List<Download> downloads) =>
       findAppropriateDownloads(downloads);
 
-  Future<void> _pullRefresh() async {
+  Future<void> _pullRefresh({bool force = false, bool refreshTags = false}) async {
     if (!mounted) return;
+    final mutationNotifier = ref.read(recordingMutationProvider.notifier);
+    int? epoch;
+    bool Function()? shouldCommit;
+
+    if (!force) {
+      if (mutationNotifier.isPending(widget.id)) {
+        AppLoggers.ui.d('Skip periodic pull details while mutation is pending for ${widget.id}');
+        return;
+      }
+      epoch = mutationNotifier.mutationEpoch(widget.id);
+      shouldCommit = () =>
+          mutationNotifier.mutationEpoch(widget.id) == epoch &&
+          !mutationNotifier.isPending(widget.id);
+    }
+
     getMpvPlaybackPosition(_mpvSocketPath, (double? pos) {
       AppLoggers.player.d('MPV current position: $pos');
       if (pos != null) {
         _sendPosition(widget.id, Duration(seconds: pos.toInt()), false);
       }
     });
-    await ref.read(recordingProvider(widget.id).notifier).refreshFromServer();
+    await ref
+        .read(recordingProvider(widget.id).notifier)
+        .refreshFromServer(shouldCommit: shouldCommit);
     if (!mounted) return;
+    if (shouldCommit != null && !shouldCommit()) return;
     await ref.read(downloadsProvider(widget.id).notifier).refreshFromServer();
     if (!mounted) return;
+
+    if (refreshTags || (force && (ref.read(tagsProvider).value?.isOffline ?? false))) {
+      try {
+        await ref.read(tagsProvider.notifier).refreshFromServer();
+      } catch (e, s) {
+        AppLoggers.ui.w('Failed to refresh tag catalog from MediaDetailsView', error: e, stackTrace: s);
+      }
+      if (!mounted) return;
+    }
 
     // Reset local position after server refresh
     setState(() {
@@ -749,7 +825,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     });
     _castSessionSubscription?.close();
     _castSessionSubscription = null;
-    await _pullRefresh();
+    await _pullRefresh(force: true);
   }
 
   String _castStatus(AppLocalizations l10n, AsyncValue<TvSession> session) {
@@ -852,7 +928,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
           ),
           RefreshIntent: CallbackAction<RefreshIntent>(
             onInvoke: (RefreshIntent intent) {
-              _pullRefresh();
+              _pullRefresh(force: true, refreshTags: true);
               return null;
             },
           ),
@@ -945,7 +1021,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
                     if (recording.hasValue) {
                       confirmDialog(context, AppLocalizations.of(context)!.areYouSure, AppLocalizations.of(context)!.deleteAllFilesOnServer, () {
                         ref.read(deleteRecordingDownloadsContentProvider(recording.requireValue.id));
-                        _pullRefresh();
+                        _pullRefresh(force: true);
                         Navigator.pop(context);
                       });
                     }
@@ -966,7 +1042,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
                 IconButton(
                   icon: const Icon(Icons.refresh),
                   tooltip: AppLocalizations.of(context)!.refreshRecord,
-                  onPressed: _pullRefresh,
+                  onPressed: () => _pullRefresh(force: true, refreshTags: true),
                 ),
                 IconButton(
                   icon: const Icon(Icons.settings),
@@ -1007,6 +1083,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(context, recording),
+        _buildTags(context, recording),
         _buildPreview(context, recording, downloads),
         if (_showTables && downloads.hasValue) ...[
           _localDownloadsTable(context, recording, downloads.requireValue),
@@ -1099,6 +1176,64 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildTags(BuildContext context, RecordingInfo recording) {
+    final l10n = AppLocalizations.of(context)!;
+    final tagsState = ref.watch(tagsProvider).value ?? const TagsState();
+    final isMutating = ref.watch(
+      recordingMutationProvider.select((m) => m[recording.id]?.isNotEmpty ?? false),
+    );
+    final canEdit = tagsState.supported && !tagsState.isOffline && !isMutating;
+
+    return Padding(
+      key: const ValueKey('media_details_tags_section'),
+      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 4.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8.0,
+            runSpacing: 4.0,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final tag in recording.tags)
+                InputChip(
+                  label: Text(tag.name),
+                  deleteButtonTooltipMessage: l10n.removeTagTooltip,
+                  onDeleted: canEdit ? () => _detachTag(recording, tag) : null,
+                ),
+              if (tagsState.supported)
+                ActionChip(
+                  label: Text(l10n.addTag),
+                  onPressed: canEdit ? () => _openTagPicker(recording) : null,
+                ),
+              RecordingMutationIndicator(recordingId: recording.id),
+            ],
+          ),
+          if (!tagsState.supported)
+            Padding(
+              padding: const EdgeInsets.only(top: 4.0),
+              child: Text(
+                l10n.tagsUnsupportedNotice,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            )
+          else if (tagsState.isOffline)
+            Padding(
+              padding: const EdgeInsets.only(top: 4.0),
+              child: Text(
+                l10n.tagsOfflineNotice,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1468,7 +1603,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
             case "server-delete":
               confirmDialog(context, AppLocalizations.of(context)!.areYouSure, AppLocalizations.of(context)!.deleteServerMediaFile, () {
                 ref.read(deleteDownloadContentProvider(d.id));
-                _pullRefresh();
+                _pullRefresh(force: true);
                 Navigator.pop(context);
               });
             case "local-delete":

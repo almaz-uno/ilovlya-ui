@@ -1,15 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-enum RecordingMutation { seen, hidden }
+enum RecordingMutation { seen, hidden, tags }
 
 class RecordingMutationNotifier
     extends Notifier<Map<String, Set<RecordingMutation>>> {
+  final Map<String, int> _epochs = {};
+
   @override
   Map<String, Set<RecordingMutation>> build() => const {};
 
+  /// Monotonic per-recording generation counter incremented on every [begin]
+  /// and [finish]. Used by periodic polls to detect any mutation that started
+  /// or completed while a poll request was in flight.
+  int mutationEpoch(String recordingId) => _epochs[recordingId] ?? 0;
+
+  bool isPending(String recordingId) => state[recordingId]?.isNotEmpty ?? false;
+
   bool begin(String recordingId, RecordingMutation mutation) {
     if (state[recordingId]?.isNotEmpty ?? false) return false;
+    _epochs[recordingId] = (_epochs[recordingId] ?? 0) + 1;
     state = {
       ...state,
       recordingId: {mutation},
@@ -18,6 +28,7 @@ class RecordingMutationNotifier
   }
 
   void finish(String recordingId) {
+    _epochs[recordingId] = (_epochs[recordingId] ?? 0) + 1;
     final next = {...state}..remove(recordingId);
     state = next;
   }

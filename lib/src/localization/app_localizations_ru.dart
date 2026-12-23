@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -975,4 +976,178 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get showDialogShortcutHelp => '? — показать справку по окну';
+
+  @override
+  String get filterSeen => 'Просмотренные';
+
+  @override
+  String get filterHidden => 'Скрытые';
+
+  @override
+  String get filterLocal => 'Локальные';
+
+  @override
+  String get filterServer => 'На сервере';
+
+  @override
+  String get filterAudio => 'Аудио';
+
+  @override
+  String get filterVideo => 'Видео';
+
+  @override
+  String get filterExtractor => 'Источник';
+
+  @override
+  String get allExtractors => 'Все источники';
+
+  @override
+  String get filterUntagged => 'Без тегов';
+
+  @override
+  String get clearFilters => 'Сбросить фильтры';
+
+  @override
+  String get resetFilters => 'Сбросить фильтры';
+
+  @override
+  String get tags => 'Теги';
+
+  @override
+  String get addTag => '+ Тег';
+
+  @override
+  String get addTagTitle => 'Добавить тег';
+
+  @override
+  String get tagNameHint => 'Название тега';
+
+  @override
+  String createAndAttachTag(String name) {
+    return 'Создать «$name»';
+  }
+
+  @override
+  String get removeTagTooltip => 'Убрать тег';
+
+  @override
+  String get tagAdded => 'Тег добавлен';
+
+  @override
+  String get tagRemoved => 'Тег удалён';
+
+  @override
+  String tagMutationFailed(String error) {
+    return 'Не удалось обновить теги: $error';
+  }
+
+  @override
+  String get tagErrorEmpty => 'Название тега не может быть пустым';
+
+  @override
+  String get tagErrorTooLong => 'Название тега — не более 50 символов';
+
+  @override
+  String get tagErrorInvalidChars => 'Допустимы только буквы, цифры, пробелы, дефис и подчёркивание';
+
+  @override
+  String get tagErrorDuplicate => 'Тег с таким названием уже существует';
+
+  @override
+  String get tagsOfflineNotice => 'Нет сети — редактирование тегов требует подключения к серверу';
+
+  @override
+  String get tagsUnsupportedNotice => 'Теги не поддерживаются этой версией сервера';
+
+  @override
+  String get noTagsYet => 'Тегов пока нет';
+
+  @override
+  String get addTagsHint => 'Добавить тег (или несколько через запятую)';
+
+  @override
+  String get addButton => 'Добавить';
+
+  @override
+  String get addStarterSet => 'Добавить базовый набор';
+
+  @override
+  String get starterSetTitle => 'Базовый набор тегов';
+
+  @override
+  String get starterSetDescription => 'Выберите теги для добавления в библиотеку. Существующие теги останутся без изменений.';
+
+  @override
+  String get starterTagNews => 'новости';
+
+  @override
+  String get starterTagFilms => 'кино';
+
+  @override
+  String get starterTagCommentary => 'публицистика';
+
+  @override
+  String get starterTagEntertainment => 'развлечения';
+
+  @override
+  String get starterTagAudiobooks => 'аудиокниги';
+
+  @override
+  String get starterTagMusic => 'музыка';
+
+  @override
+  String get renameTag => 'Переименовать тег';
+
+  @override
+  String get rename => 'Переименовать';
+
+  @override
+  String get deleteTag => 'Удалить тег';
+
+  @override
+  String get delete => 'Удалить';
+
+  @override
+  String get selectTags => 'Выбрать';
+
+  @override
+  String deleteSelectedTags(int count) {
+    return 'Удалить выбранные ($count)';
+  }
+
+  @override
+  String deleteTagConfirmMessage(String name, int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count записи', many: '$count записей', few: '$count записей', one: '$count записи');
+    return 'Удалить тег «$name»? Он будет снят с $_temp0.';
+  }
+
+  @override
+  String deleteTagsBatchConfirmMessage(int tagCount, int linkCount) {
+    String _temp0 = intl.Intl.pluralLogic(
+      tagCount,
+      locale: localeName,
+      other: '$tagCount выбранного тега',
+      many: '$tagCount выбранных тегов',
+      few: '$tagCount выбранных тега',
+      one: '$tagCount выбранный тег',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      linkCount,
+      locale: localeName,
+      other: '$linkCount назначения на записи',
+      many: '$linkCount назначений на записи',
+      few: '$linkCount назначения на записи',
+      one: '$linkCount назначение на запись',
+    );
+    return 'Удалить $_temp0? Будет снято $_temp1.';
+  }
+
+  @override
+  String tagRecordingsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count записи', many: '$count записей', few: '$count записи', one: '$count запись', zero: '0 записей');
+    return '$_temp0';
+  }
+
+  @override
+  String get save => 'Сохранить';
 }
