@@ -277,7 +277,9 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     }
   }
 
-  Future<List<RecordingInfo>> _pullFromServerNative() async {
+  Future<List<RecordingInfo>?> _pullFromServerNative({
+    bool Function()? shouldCommit,
+  }) async {
     final stopwatch = Stopwatch()..start();
     try {
       final container = ref.container;
@@ -287,9 +289,12 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         throw const FormatException('Server recording has no ID');
       }
 
+      if (shouldCommit != null && !shouldCommit()) return null;
+
       if (sp.dataDir.isNotEmpty) {
         final recordingsDir = sp.recordings();
         for (final recording in recordings) {
+          if (shouldCommit != null && !shouldCommit()) return null;
           await writeLocalJson(
             File(p.join(recordingsDir.path, recording.id)),
             recording.toJson(),
@@ -298,6 +303,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         }
       }
 
+      if (shouldCommit != null && !shouldCommit()) return null;
       return _readAllFromDisk(sp);
     } catch (e, s) {
       AppLoggers.media.e('Failed to pull recordings from server', error: e, stackTrace: s);
@@ -307,7 +313,9 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     }
   }
 
-  Future<List<RecordingInfo>> _pullFromServerWeb() async {
+  Future<List<RecordingInfo>?> _pullFromServerWeb({
+    bool Function()? shouldCommit,
+  }) async {
     final stopwatch = Stopwatch()..start();
     try {
       final container = ref.container;
@@ -315,6 +323,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       if (recordings.any((r) => r.id.isEmpty)) {
         throw const FormatException('Server recording has no ID');
       }
+      if (shouldCommit != null && !shouldCommit()) return null;
       return recordings;
     } catch (e, s) {
       AppLoggers.media.e('Failed to pull recordings from server (web)', error: e, stackTrace: s);
@@ -326,14 +335,20 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
   Future<void> refreshFromServer() async {
     final container = ref.container;
+    final tagsNotifier = container.read(tagsProvider.notifier);
+    final startTagEpoch = tagsNotifier.mutationEpoch;
+    bool isTagsEpochFresh() =>
+        tagsNotifier.mutationEpoch == startTagEpoch &&
+        !tagsNotifier.hasInFlightMutation;
+
     try {
-      final List<RecordingInfo> newList;
+      final List<RecordingInfo>? newList;
       if (isMediaListWebPlatform()) {
-        newList = await _pullFromServerWeb();
+        newList = await _pullFromServerWeb(shouldCommit: isTagsEpochFresh);
       } else {
-        newList = await _pullFromServerNative();
+        newList = await _pullFromServerNative(shouldCommit: isTagsEpochFresh);
       }
-      if (ref.mounted) {
+      if (newList != null && ref.mounted && isTagsEpochFresh()) {
         state = AsyncValue.data(newList);
       }
       // Refresh tag catalog after recordings succeed (so a 401/offline on
@@ -436,12 +451,13 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     final container = ref.container;
     final affectedIds = <String>{};
 
-    if (ref.mounted && state.hasValue) {
+    void applyInMemory() {
+      if (!ref.mounted || !state.hasValue) return;
       final current = state.requireValue;
       var anyChanged = false;
       final next = [
         for (final r in current)
-          if (r.tags.any((t) => t.id == tagId))
+          if (r.tags.any((t) => t.id == tagId && t.name != newName))
             () {
               anyChanged = true;
               affectedIds.add(r.id);
@@ -457,6 +473,8 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         state = AsyncValue.data(next);
       }
     }
+
+    applyInMemory();
 
     if (!isMediaListWebPlatform()) {
       final sp = await container.read(storePlacesProvider.future);
@@ -485,6 +503,10 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       }
     }
 
+    // Re-reconcile in-memory raw list in case an invalidation reloaded pre-rename
+    // disk files while the loop above was running.
+    applyInMemory();
+
     for (final recId in affectedIds) {
       if (container.exists(recordingProvider(recId))) {
         final current = container.read(recordingProvider(recId)).value;
@@ -503,7 +525,8 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     final container = ref.container;
     final affectedIds = <String>{};
 
-    if (ref.mounted && state.hasValue) {
+    void applyInMemory() {
+      if (!ref.mounted || !state.hasValue) return;
       final current = state.requireValue;
       var anyChanged = false;
       final next = [
@@ -521,6 +544,8 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         state = AsyncValue.data(next);
       }
     }
+
+    applyInMemory();
 
     if (!isMediaListWebPlatform()) {
       final sp = await container.read(storePlacesProvider.future);
@@ -546,6 +571,10 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         }
       }
     }
+
+    // Re-reconcile in-memory raw list in case an invalidation reloaded pre-delete
+    // disk files while the loop above was running.
+    applyInMemory();
 
     for (final recId in affectedIds) {
       if (container.exists(recordingProvider(recId))) {

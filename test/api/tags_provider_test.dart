@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -346,6 +347,201 @@ void main() {
       );
       expect(c.read(tagsProvider).requireValue.supported, isFalse);
       expect(c.read(tagsProvider).requireValue.isOffline, isFalse);
+    }, () => client);
+  });
+
+  test('stale catalog refresh started before deleteTag does not resurrect deleted tag', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'News', 'recording_count': 0},
+      ],
+    }));
+
+    final getStarted = Completer<void>();
+    final releaseGet = Completer<http.Response>();
+    final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/tags') {
+        if (!getStarted.isCompleted) getStarted.complete();
+        return releaseGet.future;
+      }
+      if (req.method == 'DELETE' && req.url.path == '/api/tags/t1') {
+        return http.Response('', 200);
+      }
+      return http.Response('', 500);
+    });
+
+    await http.runWithClient(() async {
+      final c = makeContainer();
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+      await c.read(tagsProvider.future);
+
+      final refreshFuture = c.read(tagsProvider.notifier).refreshFromServer();
+      await getStarted.future;
+
+      await c.read(tagsProvider.notifier).deleteTag('t1');
+      expect(c.read(tagsProvider).requireValue.tags, isEmpty);
+
+      // Stale GET response containing deleted tag t1 arrives afterward.
+      releaseGet.complete(http.Response(
+        jsonEncode([
+          {'id': 't1', 'name': 'News', 'recording_count': 0},
+        ]),
+        200,
+      ));
+      await refreshFuture;
+
+      expect(c.read(tagsProvider).requireValue.tags, isEmpty);
+      final disk = jsonDecode(places.tagsFile().readAsStringSync()) as Map<String, dynamic>;
+      expect(disk['tags'], isEmpty);
+    }, () => client);
+  });
+
+  test('renameTag response arriving after deleteTag does not resurrect deleted tag', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'News', 'recording_count': 0},
+      ],
+    }));
+
+    final renameStarted = Completer<void>();
+    final releaseRename = Completer<http.Response>();
+    final client = MockClient((req) async {
+      if (req.method == 'PUT' && req.url.path == '/api/tags/t1') {
+        if (!renameStarted.isCompleted) renameStarted.complete();
+        return releaseRename.future;
+      }
+      if (req.method == 'DELETE' && req.url.path == '/api/tags/t1') {
+        return http.Response('', 200);
+      }
+      return http.Response('', 500);
+    });
+
+    await http.runWithClient(() async {
+      final c = makeContainer();
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+      await c.read(tagsProvider.future);
+
+      final renameFuture = c.read(tagsProvider.notifier).renameTag('t1', 'Renamed');
+      await renameStarted.future;
+
+      await c.read(tagsProvider.notifier).deleteTag('t1');
+      expect(c.read(tagsProvider).requireValue.tags, isEmpty);
+
+      releaseRename.complete(http.Response(
+        jsonEncode({'id': 't1', 'name': 'Renamed', 'recording_count': 0}),
+        200,
+      ));
+      await renameFuture;
+
+      expect(c.read(tagsProvider).requireValue.tags, isEmpty);
+    }, () => client);
+  });
+
+  test('stale rawMediaListProvider.refreshFromServer does not overwrite completed attachTag', () async {
+    places.tagsFile().writeAsStringSync(jsonEncode({
+      'tags': [
+        {'id': 't1', 'name': 'News', 'recording_count': 0},
+      ],
+    }));
+    writeRecording(RecordingInfo(id: 'r1', title: 'Clip 1', tags: const []));
+
+    final listStarted = Completer<void>();
+    final releaseList = Completer<List<RecordingInfo>>();
+    final client = MockClient((req) async {
+      if (req.method == 'PUT' && req.url.path == '/api/recordings/r1/tags/t1') {
+        return http.Response('', 200);
+      }
+      if (req.method == 'GET' && req.url.path == '/api/tags') {
+        return http.Response(
+          jsonEncode([
+            {'id': 't1', 'name': 'News', 'recording_count': 1},
+          ]),
+          200,
+        );
+      }
+      return http.Response('', 500);
+    });
+
+    await http.runWithClient(() async {
+      final c = createTestProviderContainer(overrides: [
+        storePlacesProvider.overrideWith((ref) async => places),
+        settingsProvider.overrideWith(
+          () => _TestSettings(
+            Settings(
+              serverUrl: 'https://server.test',
+              token: 'tok',
+              dataStorageDirectory: places.dataDir,
+              mediaStorageDirectory: places.mediaDir,
+            ),
+          ),
+        ),
+        listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) {
+          if (!listStarted.isCompleted) listStarted.complete();
+          return releaseList.future;
+        }),
+      ]);
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+      c.listen(rawMediaListProvider, (_, _) {});
+      await c.read(tagsProvider.future);
+      await c.read(rawMediaListProvider.future);
+
+      final listRefresh = c.read(rawMediaListProvider.notifier).refreshFromServer();
+      await listStarted.future;
+
+      await c.read(tagsProvider.notifier).attachTag('r1', const Tag(id: 't1', name: 'News', recordingCount: 0));
+      expect(c.read(rawMediaListProvider).requireValue.single.tags.map((t) => t.id), ['t1']);
+
+      // Stale list response without t1 arrives after attachTag completed.
+      releaseList.complete([RecordingInfo(id: 'r1', title: 'Clip 1', tags: const [])]);
+      await listRefresh;
+
+      expect(c.read(rawMediaListProvider).requireValue.single.tags.map((t) => t.id), ['t1']);
+      final diskR1 = RecordingInfo.fromJson(
+        jsonDecode(File(p.join(places.recordings().path, 'r1')).readAsStringSync()) as Map<String, dynamic>,
+      );
+      expect(diskR1.tags.map((t) => t.id), ['t1']);
+    }, () => client);
+  });
+
+  test('disk cache write failure after HTTP 200 keeps catalog online and completes in-memory delete reconciliation', () async {
+    // Make tags.json path an unwritable directory so writeLocalJson throws FileSystemException.
+    Directory(places.tagsFile().path).createSync(recursive: true);
+    writeRecording(RecordingInfo(id: 'r1', title: 'Clip 1', tags: const [TagRef(id: 't1', name: 'News')]));
+
+    final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/tags') {
+        return http.Response(
+          jsonEncode([
+            {'id': 't1', 'name': 'News', 'recording_count': 1},
+          ]),
+          200,
+        );
+      }
+      if (req.method == 'DELETE' && req.url.path == '/api/tags/t1') {
+        return http.Response('', 200);
+      }
+      return http.Response('', 500);
+    });
+
+    await http.runWithClient(() async {
+      final c = makeContainer();
+      addTearDown(c.dispose);
+      c.listen(tagsProvider, (_, _) {});
+      c.listen(rawMediaListProvider, (_, _) {});
+      await c.read(tagsProvider.future);
+      await c.read(rawMediaListProvider.future);
+
+      await c.read(tagsProvider.notifier).refreshFromServer();
+      final afterRefresh = c.read(tagsProvider).requireValue;
+      expect(afterRefresh.isOffline, isFalse);
+      expect(afterRefresh.tags.map((t) => t.id), ['t1']);
+
+      await c.read(tagsProvider.notifier).deleteTag('t1');
+      expect(c.read(tagsProvider).requireValue.tags, isEmpty);
+      expect(c.read(rawMediaListProvider).requireValue.single.tags, isEmpty);
     }, () => client);
   });
 }

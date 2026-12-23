@@ -180,7 +180,14 @@ class _TagsSettingsTabState extends ConsumerState<TagsSettingsTab> {
       builder: (dialogContext) => DialogShortcuts(
         child: _RenameTagDialog(
           initialName: tag.name,
-          onRename: (newName) => ref.read(tagsProvider.notifier).renameTag(tag.id, newName),
+          onRename: (newName) async {
+            if (mounted) setState(() => _busy = true);
+            try {
+              return await ref.read(tagsProvider.notifier).renameTag(tag.id, newName);
+            } finally {
+              if (mounted) setState(() => _busy = false);
+            }
+          },
         ),
       ),
     );

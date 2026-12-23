@@ -82,18 +82,22 @@ class _TagsSpy extends TagsNotifier {
     this.onAttachTag,
     this.onAttachTagByName,
     this.onDetachTag,
+    this.onRefreshFromServer,
   });
 
   final TagsState _state;
   final Future<void> Function(String recordingId, Tag tag)? onAttachTag;
   final Future<Tag> Function(String recordingId, String name)? onAttachTagByName;
   final Future<void> Function(String recordingId, String tagId)? onDetachTag;
+  final Future<void> Function()? onRefreshFromServer;
 
   @override
   Future<TagsState> build() async => _state;
 
   @override
-  Future<void> refreshFromServer() async {}
+  Future<void> refreshFromServer() async {
+    await onRefreshFromServer?.call();
+  }
 
   @override
   Future<void> attachTag(String recordingId, Tag tag) async {
@@ -264,6 +268,57 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(forceRefreshCount, 1);
+  });
+
+  testWidgets('explicit Refresh button in MediaDetailsView refreshes tagsProvider to recover from offline state', (tester) async {
+    final rec = RecordingInfo(
+      id: 'rec-offline',
+      title: 'Offline Recovery Clip',
+      tags: const [TagRef(id: 't1', name: 'News')],
+    );
+    var tagCatalogRefreshes = 0;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(() => _Settings()),
+          localDTProvider.overrideWith(_LocalDT.new),
+          thumbnailDataProvider(rec.thumbnailUrl).overrideWith(_Thumb.new),
+          recordingProvider(rec.id).overrideWith(() => _RecordingSpy(rec)),
+          downloadsProvider(rec.id).overrideWith(_TestDownloads.new),
+          tagsProvider.overrideWith(
+            () => _TagsSpy(
+              const TagsState(
+                supported: true,
+                isOffline: true,
+                tags: [Tag(id: 't1', name: 'News', recordingCount: 1)],
+              ),
+              onRefreshFromServer: () async {
+                tagCatalogRefreshes++;
+              },
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaDetailsView(id: rec.id),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Offline disables tag controls initially.
+    expect(tester.widget<ActionChip>(find.widgetWithText(ActionChip, '+ Tag')).onPressed, isNull);
+    expect(tagCatalogRefreshes, 0);
+
+    // Explicit Refresh button triggers tagsProvider.refreshFromServer().
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tagCatalogRefreshes, 1);
   });
 
   test('RecordingNotifier.refreshFromServer discards stale periodic response when shouldCommit returns false (AC-10)', () async {

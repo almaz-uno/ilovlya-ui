@@ -624,7 +624,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   (Download? local, Download? ready, Download? playable, Download? stale) _findAppropriateDownloads(List<Download> downloads) =>
       findAppropriateDownloads(downloads);
 
-  Future<void> _pullRefresh({bool force = false}) async {
+  Future<void> _pullRefresh({bool force = false, bool refreshTags = false}) async {
     if (!mounted) return;
     final mutationNotifier = ref.read(recordingMutationProvider.notifier);
     int? epoch;
@@ -654,6 +654,15 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     if (shouldCommit != null && !shouldCommit()) return;
     await ref.read(downloadsProvider(widget.id).notifier).refreshFromServer();
     if (!mounted) return;
+
+    if (refreshTags || (force && (ref.read(tagsProvider).value?.isOffline ?? false))) {
+      try {
+        await ref.read(tagsProvider.notifier).refreshFromServer();
+      } catch (e, s) {
+        AppLoggers.ui.w('Failed to refresh tag catalog from MediaDetailsView', error: e, stackTrace: s);
+      }
+      if (!mounted) return;
+    }
 
     // Reset local position after server refresh
     setState(() {
@@ -919,7 +928,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
           ),
           RefreshIntent: CallbackAction<RefreshIntent>(
             onInvoke: (RefreshIntent intent) {
-              _pullRefresh(force: true);
+              _pullRefresh(force: true, refreshTags: true);
               return null;
             },
           ),
@@ -1033,7 +1042,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
                 IconButton(
                   icon: const Icon(Icons.refresh),
                   tooltip: AppLocalizations.of(context)!.refreshRecord,
-                  onPressed: () => _pullRefresh(force: true),
+                  onPressed: () => _pullRefresh(force: true, refreshTags: true),
                 ),
                 IconButton(
                   icon: const Icon(Icons.settings),
