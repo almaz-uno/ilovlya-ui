@@ -9,6 +9,11 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.16.1] - 2026-12-24
+
+.Fixed
+- On Android and iOS, opening the `+ Tag` picker bottom sheet no longer auto-focuses the text field, preventing the on-screen keyboard from covering existing tag suggestions; desktop and web dialogs keep autofocus enabled (#239)
+
 == [3.16.0] - 2026-12-23
 
 .Added
