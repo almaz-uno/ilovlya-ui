@@ -173,7 +173,7 @@ class _TagPickerBodyState extends ConsumerState<_TagPickerBody> {
           ],
           TextField(
             controller: _controller,
-            autofocus: true,
+            autofocus: widget.isDialog,
             decoration: InputDecoration(
               hintText: l10n.tagNameHint,
               errorText: _errorText,
