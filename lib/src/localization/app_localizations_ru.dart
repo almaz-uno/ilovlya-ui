@@ -1150,4 +1150,125 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get save => 'Сохранить';
+
+  @override
+  String get castPickerTitle => 'Транслировать на приёмник';
+
+  @override
+  String get castSectionChromecast => 'Chromecast';
+
+  @override
+  String get castSectionBrowserTv => 'Браузерный ТВ';
+
+  @override
+  String get castBrowserTvLabel => 'Браузерный ТВ';
+
+  @override
+  String castBrowserTvLabelWithId(String shortId) {
+    return 'Браузерный ТВ ($shortId)';
+  }
+
+  @override
+  String castActiveDeviceBanner(String device) {
+    return 'Подключено к «$device»';
+  }
+
+  @override
+  String get castHere => 'Смотреть здесь';
+
+  @override
+  String get castScanning => 'Поиск устройств Chromecast…';
+
+  @override
+  String get castNoChromecastFound => 'Устройства Chromecast в локальной сети не найдены';
+
+  @override
+  String get castDiscoveryUnavailable => 'Автопоиск устройств недоступен — добавьте Chromecast по IP-адресу ниже';
+
+  @override
+  String get castAddByIp => 'Добавить Chromecast по IP';
+
+  @override
+  String get castPairBrowserTv => 'Подключить браузерный ТВ';
+
+  @override
+  String get castManualDialogTitle => 'Добавить Chromecast по IP';
+
+  @override
+  String get castManualHostLabel => 'IP-адрес или имя хоста';
+
+  @override
+  String get castManualHostHint => '192.168.1.50';
+
+  @override
+  String get castManualPortLabel => 'Порт';
+
+  @override
+  String get castManualNameLabel => 'Название (необязательно)';
+
+  @override
+  String get castManualInvalidHost => 'Введите корректный IP-адрес или имя хоста';
+
+  @override
+  String get castManualInvalidPort => 'Порт должен быть от 1 до 65535';
+
+  @override
+  String get castRemoveManualDevice => 'Удалить сохранённый Chromecast';
+
+  @override
+  String castStatusConnecting(String device) {
+    return 'Подключение к «$device»…';
+  }
+
+  @override
+  String castStatusLoading(String device) {
+    return 'Загрузка на «$device»…';
+  }
+
+  @override
+  String castStatusBuffering(String device) {
+    return 'Буферизация на «$device»…';
+  }
+
+  @override
+  String castStatusPlaying(String device) {
+    return 'Воспроизведение на «$device»';
+  }
+
+  @override
+  String castStatusPaused(String device) {
+    return 'Пауза на «$device»';
+  }
+
+  @override
+  String castStatusReady(String device) {
+    return 'Готово на «$device»';
+  }
+
+  @override
+  String get castErrorConnectionFailed => 'Не удалось подключиться к Chromecast';
+
+  @override
+  String get castErrorLaunchFailed => 'Не удалось запустить проигрыватель на Chromecast';
+
+  @override
+  String get castErrorUnsupportedMedia => 'Chromecast не поддерживает этот формат';
+
+  @override
+  String get castErrorPlaybackFailed => 'Ошибка воспроизведения на Chromecast';
+
+  @override
+  String get castErrorConnectionLost => 'Соединение с Chromecast потеряно';
+
+  @override
+  String get castErrorTakenOver => 'Воспроизведение на Chromecast перехвачено другим приложением или устройством';
+
+  @override
+  String get castVolumeMute => 'Выключить звук';
+
+  @override
+  String get castVolumeUnmute => 'Включить звук';
+
+  @override
+  String get castVolumeSlider => 'Громкость Chromecast';
 }

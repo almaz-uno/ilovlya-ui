@@ -39,6 +39,9 @@ import 'format.dart';
 import 'local_download_progress.dart';
 import 'formats_table.dart';
 import 'intents.dart';
+import '../cast/cast_models.dart';
+import '../cast/cast_picker_view.dart';
+import '../cast/cast_providers.dart';
 import '../tv/tv_api.dart';
 import '../tv/tv_models.dart';
 import '../tv/tv_pairing_view.dart';
@@ -112,6 +115,11 @@ const _mpvPlayer = "/app/bin/mpv";
 /// the player needing media_kit initialization.
 @visibleForTesting
 bool Function() mediaDetailsPlayerPlaying = () => MKPlayerHandler.player.state.playing;
+
+/// Pauses local playback when handing off to a cast receiver. Tests replace it
+/// so widget tests do not require `MKPlayerHandler` initialization.
+@visibleForTesting
+Future<void> Function() mediaDetailsPauseLocalPlayer = () => MKPlayerHandler.player.pause();
 
 class MediaDetailsView extends ConsumerStatefulWidget {
   const MediaDetailsView({
@@ -425,13 +433,34 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     });
   }
 
+  Duration _effectiveDuration(RecordingInfo recording) {
+    final cc = ref.read(chromecastSessionProvider);
+    if (cc.controlsRecording(widget.id) && cc.duration > Duration.zero) {
+      return cc.duration;
+    }
+    final tvDuration = _castSession?.duration ?? 0;
+    if (tvDuration > 0) {
+      return Duration(seconds: tvDuration);
+    }
+    return Duration(seconds: recording.duration);
+  }
+
   void _seek(Duration position) {
     if (position.isNegative) {
       position = Duration.zero;
     }
     final recording = ref.read(recordingProvider(widget.id)).value;
-    if (recording != null && position > Duration(seconds: recording.duration)) {
-      position = Duration(seconds: recording.duration);
+    if (recording != null) {
+      final maxDur = _effectiveDuration(recording);
+      if (maxDur > Duration.zero && position > maxDur) {
+        position = maxDur;
+      }
+    }
+
+    final cc = ref.read(chromecastSessionProvider);
+    if (cc.controlsRecording(widget.id)) {
+      unawaited(ref.read(chromecastSessionProvider.notifier).seek(position));
+      return;
     }
 
     // Immediately update local position for UI
@@ -473,8 +502,15 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   }
 
   /// Get current position with local override for immediate UI updates.
-  /// While casting, the position is the television's.
+  /// While casting, the position is the receiver's.
   Duration _getCurrentPosition(RecordingInfo recording) {
+    final cc = ref.read(chromecastSessionProvider);
+    if (cc.controlsRecording(widget.id)) {
+      return cc.interpolatedPosition(
+        ref.read(castClockProvider)(),
+        fallbackDuration: Duration(seconds: recording.duration),
+      );
+    }
     final override = _currentPosition;
     if (override != null) {
       return override;
@@ -512,7 +548,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   /// Shows manual seek dialog with hour, minute, second inputs
   void _showManualSeekDialog(BuildContext context, RecordingInfo recording) {
     final currentPos = _getCurrentPosition(recording);
-    final maxDuration = Duration(seconds: recording.duration);
+    final maxDuration = _effectiveDuration(recording);
 
     int hours = currentPos.inHours;
     int minutes = currentPos.inMinutes.remainder(60);
@@ -670,6 +706,137 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     });
   }
 
+  /// Opens the unified receiver picker on native platforms, or falls back to
+  /// the direct Browser TV flow on Web.
+  Future<void> _castToReceiver(RecordingInfo recording) async {
+    final downloads = ref.read(downloadsProvider(recording.id)).value;
+    final (_, ready, _, _) = _findAppropriateDownloads(downloads ?? <Download>[]);
+
+    if (ready == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AppLocalizations.of(context)!.tvNoReadyDownload)));
+      }
+      return;
+    }
+
+    if (!ref.read(castSupportedProvider)) {
+      await _castToTv(recording);
+      return;
+    }
+
+    final choice = await CastPickerView.show(context, recordingId: recording.id);
+    if (choice == null || !mounted) {
+      return;
+    }
+
+    switch (choice) {
+      case CastPickerChromecast(:final device):
+        if (mediaDetailsPlayerPlaying()) {
+          await mediaDetailsPauseLocalPlayer();
+        }
+        if (_castSessionId != null) {
+          await _stopCasting(disconnect: false);
+        }
+        if (!mounted) return;
+        await ref.read(chromecastSessionProvider.notifier).castRecording(
+              device: device,
+              recording: recording,
+              download: ready,
+              startPosition: _getCurrentPosition(recording),
+            );
+      case CastPickerBrowserTv(:final session):
+        if (ref.read(chromecastSessionProvider).isConnected) {
+          await ref.read(chromecastSessionProvider.notifier).disconnect();
+        }
+        if (mediaDetailsPlayerPlaying()) {
+          await mediaDetailsPauseLocalPlayer();
+        }
+        if (!mounted) return;
+        setState(() => _castSessionId = session.id);
+        _listenToCastSession(session.id);
+        await _castCommand(TvCommand.play(ready.id, position: _getCurrentPosition(recording).inSeconds));
+      case CastPickerDisconnectChromecast():
+        await _stopChromecast(disconnect: true);
+    }
+  }
+
+  Future<void> _stopChromecast({required bool disconnect}) async {
+    final notifier = ref.read(chromecastSessionProvider.notifier);
+    final last = disconnect ? await notifier.disconnect() : await notifier.stopCasting();
+    if (!mounted) {
+      return;
+    }
+    if (last != null) {
+      setState(() {
+        _currentPosition = last;
+      });
+    }
+    await _pullRefresh(force: true);
+  }
+
+  void _onChromecastSessionChange(ChromecastSessionState? previous, ChromecastSessionState next) {
+    if (!mounted) return;
+    final notice = next.terminalNotice;
+    if (notice != null && next.terminalNoticeSeq != (previous?.terminalNoticeSeq ?? 0)) {
+      final l10n = AppLocalizations.of(context)!;
+      final text = _chromecastErrorText(l10n, notice);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+      ref.read(chromecastSessionProvider.notifier).clearTerminalNotice();
+    }
+  }
+
+  String _chromecastErrorText(AppLocalizations l10n, CastErrorKind error) {
+    return switch (error) {
+      CastErrorKind.connectionFailed => l10n.castErrorConnectionFailed,
+      CastErrorKind.launchFailed => l10n.castErrorLaunchFailed,
+      CastErrorKind.unsupportedMedia => l10n.castErrorUnsupportedMedia,
+      CastErrorKind.playbackFailed => l10n.castErrorPlaybackFailed,
+      CastErrorKind.connectionLost => l10n.castErrorConnectionLost,
+      CastErrorKind.takenOver => l10n.castErrorTakenOver,
+    };
+  }
+
+  String _chromecastStatusText(AppLocalizations l10n, ChromecastSessionState cc) {
+    final deviceName = cc.device?.name ?? 'Chromecast';
+    return switch (cc.phase) {
+      CastPlaybackPhase.connecting => l10n.castStatusConnecting(deviceName),
+      CastPlaybackPhase.launching || CastPlaybackPhase.loading => l10n.castStatusLoading(deviceName),
+      CastPlaybackPhase.buffering => l10n.castStatusBuffering(deviceName),
+      CastPlaybackPhase.playing => l10n.castStatusPlaying(deviceName),
+      CastPlaybackPhase.paused => l10n.castStatusPaused(deviceName),
+      CastPlaybackPhase.idle || CastPlaybackPhase.error || CastPlaybackPhase.disconnected => l10n.castStatusReady(deviceName),
+    };
+  }
+
+  Widget _chromecastStatusLine(BuildContext context, ChromecastSessionState cc) {
+    final l10n = AppLocalizations.of(context)!;
+    final error = cc.error;
+    final errorStyle = TextStyle(color: Theme.of(context).colorScheme.error);
+    return Padding(
+      key: const ValueKey('chromecast_status_line'),
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cast_connected, size: 18),
+              const SizedBox(width: 8),
+              Text(_chromecastStatusText(l10n, cc), style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+          if (error != null) Text(_chromecastErrorText(l10n, error), style: errorStyle),
+          if (cc.volume != null && cc.volume!.isAdjustable)
+            _ChromecastVolumeBar(
+              volume: cc.volume!,
+              onVolumeChanged: (level) => ref.read(chromecastSessionProvider.notifier).setVolume(level),
+              onToggleMute: () => ref.read(chromecastSessionProvider.notifier).toggleMute(),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// Casting needs a file the server holds: a television cannot reach a copy
   /// that lives on this device. A paired session is remembered by the server,
   /// so pairing is asked for only when none is live.
@@ -707,8 +874,8 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     }
 
     // One picture at a time: local playback stops where the television takes over.
-    if (MKPlayerHandler.player.state.playing) {
-      await MKPlayerHandler.player.pause();
+    if (mediaDetailsPlayerPlaying()) {
+      await mediaDetailsPauseLocalPlayer();
     }
 
     setState(() => _castSessionId = session!.id);
@@ -722,6 +889,9 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   /// A television already casting this recording — the screen was left and
   /// opened again — is taken over without restarting it.
   Future<void> _adoptCastSession() async {
+    if (ref.read(chromecastSessionProvider).controlsRecording(widget.id)) {
+      return;
+    }
     if (_castSessionId != null) {
       return;
     }
@@ -872,11 +1042,25 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
 
   Widget _castButton(RecordingInfo recording) {
     final l10n = AppLocalizations.of(context)!;
+    final cc = ref.watch(chromecastSessionProvider);
+    if (cc.controlsRecording(widget.id)) {
+      return PopupMenuButton<bool>(
+        key: const ValueKey('chromecast_connected_menu'),
+        icon: const Icon(Icons.cast_connected),
+        tooltip: l10n.tvCast,
+        onSelected: (disconnect) => _stopChromecast(disconnect: disconnect),
+        itemBuilder: (context) => [
+          PopupMenuItem(value: false, child: Text(l10n.tvStop)),
+          PopupMenuItem(value: true, child: Text(l10n.tvDisconnect)),
+        ],
+      );
+    }
     if (_castSessionId == null) {
       return IconButton(
+        key: const ValueKey('cast_action_button'),
         icon: const Icon(Icons.cast),
         tooltip: l10n.tvCast,
-        onPressed: () => _castToTv(recording),
+        onPressed: () => _castToReceiver(recording),
       );
     }
     return PopupMenuButton<bool>(
@@ -892,6 +1076,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<ChromecastSessionState>(chromecastSessionProvider, _onChromecastSessionChange);
     final recording = ref.watch(recordingProvider(widget.id));
     // final downloads = ref.watch(listDownloadsProvider(widget.id));
     // if (downloads.hasValue && recording.hasValue) {
@@ -994,7 +1179,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
         }),
         CastRecordingIntent: CallbackAction<CastRecordingIntent>(onInvoke: (_) {
           if (recording.hasValue) {
-            _castToTv(recording.requireValue);
+            _castToReceiver(recording.requireValue);
           }
           return null;
         }),
@@ -1238,8 +1423,13 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     );
   }
 
-  /// Play on this device, or — while casting — play or pause the television.
+  /// Play on this device, or — while casting — play or pause the receiver.
   void _play(BuildContext context, RecordingInfo recording, AsyncValue<List<Download>> downloads) {
+    final cc = ref.read(chromecastSessionProvider);
+    if (cc.controlsRecording(widget.id)) {
+      unawaited(ref.read(chromecastSessionProvider.notifier).togglePlayPause());
+      return;
+    }
     var (local, ready, playable, stale) = downloads.hasValue ? _findAppropriateDownloads(downloads.requireValue) : (null, null, null, null);
     if (_castSessionId != null) {
       _castPlayPause(ready);
@@ -1259,8 +1449,10 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     // The manual subscription (attached after session discovery) keeps position
     // updates flowing when this route is covered by an opaque route.
     final cast = castId == null ? null : ref.watch(tvSessionStateProvider(castId));
-    final castPlaying = cast?.value?.isPlaying ?? false;
-    final castDuration = cast?.value?.duration ?? 0;
+    final cc = ref.watch(chromecastSessionProvider);
+    final ccControls = cc.controlsRecording(widget.id);
+    final castPlaying = ccControls ? cc.isPlaying : (cast?.value?.isPlaying ?? false);
+    final totalDuration = _effectiveDuration(recording);
     final l10n = AppLocalizations.of(context)!;
 
     return Center(
@@ -1270,61 +1462,71 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
           onTap: () => _play(context, recording, downloads),
           child: Column(
             children: [
-              SizedBox(
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    createThumb(
-                      ref,
-                      recording.thumbnailUrl,
-                      // Decode to screen width in physical pixels instead of the
-                      // full source resolution — avoids a decode spike on the
-                      // first detail frame during the transition.
-                      cacheWidth: (MediaQuery.of(context).size.width * MediaQuery.of(context).devicePixelRatio).round(),
-                    ),
-                    // Current position display (top center)
-                    Positioned(
-                      top: 16,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: GestureDetector(
-                          onTap: () => _showManualSeekDialog(context, recording),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(4),
+              _ChromecastPlaybackTicker(
+                active: ccControls && cc.isPlaying,
+                builder: (context) {
+                  final pos = _getCurrentPosition(recording);
+                  return Column(
+                    children: [
+                      SizedBox(
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            createThumb(
+                              ref,
+                              recording.thumbnailUrl,
+                              // Decode to screen width in physical pixels instead of the
+                              // full source resolution — avoids a decode spike on the
+                              // first detail frame during the transition.
+                              cacheWidth: (MediaQuery.of(context).size.width * MediaQuery.of(context).devicePixelRatio).round(),
                             ),
-                            child: Text(
-                              _formatTimePosition(_getCurrentPosition(recording)),
-                              style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white),
+                            // Current position display (top center)
+                            Positioned(
+                              top: 16,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: GestureDetector(
+                                  onTap: () => _showManualSeekDialog(context, recording),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black54,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      _formatTimePosition(pos),
+                                      style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                            // Rewind indicator overlay (center)
+                            AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 500),
+                              child: Text(
+                                _rewinding != Duration.zero ? _formatDuration(_rewinding) : "",
+                                style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white),
+                                key: ValueKey(_rewinding),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    // Rewind indicator overlay (center)
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 500),
-                      child: Text(
-                        _rewinding != Duration.zero ? _formatDuration(_rewinding) : "",
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white),
-                        key: ValueKey(_rewinding),
+                      // Progress bar similar to recording_play.dart
+                      ProgressBar(
+                        progressBarColor: MediaPlayerTheme.getProgressBarColor(context),
+                        timeLabelLocation: TimeLabelLocation.sides,
+                        progress: pos,
+                        total: totalDuration,
+                        timeLabelType: TimeLabelType.remainingTime,
+                        onSeek: (position) {
+                          _seek(position);
+                        },
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              // Progress bar similar to recording_play.dart
-              ProgressBar(
-                progressBarColor: MediaPlayerTheme.getProgressBarColor(context),
-                timeLabelLocation: TimeLabelLocation.sides,
-                progress: _getCurrentPosition(recording),
-                total: Duration(seconds: castDuration > 0 ? castDuration : recording.duration),
-                timeLabelType: TimeLabelType.remainingTime,
-                onSeek: (position) {
-                  _seek(position);
+                    ],
+                  );
                 },
               ),
               // Control buttons similar to recording_play.dart
@@ -1377,7 +1579,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
                   ),
                 ],
               ),
-              if (cast != null) _castStatusLine(context, cast),
+              if (ccControls) _chromecastStatusLine(context, cc) else if (cast != null) _castStatusLine(context, cast),
             ],
           ),
         ),
@@ -1464,6 +1666,9 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
   }
 
   Future<void> _recordView(BuildContext context, RecordingInfo recording, Download d) async {
+    if (ref.read(chromecastSessionProvider).controlsRecording(recording.id)) {
+      await ref.read(chromecastSessionProvider.notifier).stopCasting();
+    }
     final source = await _playbackSource(d);
     if (!context.mounted) return;
     Navigator.of(context).push(
@@ -1531,7 +1736,11 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
         // Показываем play для серверного файла всегда
         actions.add(
           IconButton(
-            onPressed: () {
+            onPressed: () async {
+              if (ref.read(chromecastSessionProvider).controlsRecording(recording.id)) {
+                await ref.read(chromecastSessionProvider.notifier).stopCasting();
+              }
+              if (!context.mounted) return;
               Navigator.of(context).push(
                 MaterialPageRoute(builder: (BuildContext context) => RecordingViewMediaKitHandler(recording: recording, download: d)),
               );
@@ -1737,7 +1946,11 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     if (!UniversalPlatform.isWeb && hasLocalFile) {
       actions.add(
         IconButton(
-          onPressed: () {
+          onPressed: () async {
+            if (ref.read(chromecastSessionProvider).controlsRecording(recording.id)) {
+              await ref.read(chromecastSessionProvider.notifier).stopCasting();
+            }
+            if (!context.mounted) return;
             Navigator.of(context).push(
               MaterialPageRoute(builder: (BuildContext context) => RecordingViewMediaKitHandler(recording: recording, download: d)),
             );
@@ -1860,4 +2073,145 @@ Future<void> copyToClipboard(BuildContext context, String textData) async {
       content: Text(AppLocalizations.of(context)!.copiedToClipboard(textData)),
     ));
   });
+}
+
+/// Scoped 1 Hz ticker that advances displayed Chromecast playback position while playing.
+///
+/// Active only when [active] is `true`, and cancelled cleanly on `deactivate()` / `dispose()`
+/// so idle or paused states never hold open periodic timers.
+class _ChromecastPlaybackTicker extends StatefulWidget {
+  const _ChromecastPlaybackTicker({
+    required this.active,
+    required this.builder,
+  });
+
+  final bool active;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ChromecastPlaybackTicker> createState() => _ChromecastPlaybackTickerState();
+}
+
+class _ChromecastPlaybackTickerState extends State<_ChromecastPlaybackTicker> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChromecastPlaybackTicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _syncTimer();
+    }
+  }
+
+  void _syncTimer() {
+    if (widget.active) {
+      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) {
+          setState(() {});
+        }
+      });
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void deactivate() {
+    _timer?.cancel();
+    _timer = null;
+    super.deactivate();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Inline volume slider and mute button for an active Chromecast session.
+class _ChromecastVolumeBar extends StatefulWidget {
+  const _ChromecastVolumeBar({
+    required this.volume,
+    required this.onVolumeChanged,
+    required this.onToggleMute,
+  });
+
+  final CastVolume volume;
+  final ValueChanged<double> onVolumeChanged;
+  final VoidCallback onToggleMute;
+
+  @override
+  State<_ChromecastVolumeBar> createState() => _ChromecastVolumeBarState();
+}
+
+class _ChromecastVolumeBarState extends State<_ChromecastVolumeBar> {
+  double? _draggingValue;
+  DateTime? _lastSentAt;
+
+  static const _throttleInterval = Duration(milliseconds: 200);
+
+  void _onChanged(double value) {
+    setState(() => _draggingValue = value);
+    final now = DateTime.now();
+    if (_lastSentAt == null || now.difference(_lastSentAt!) >= _throttleInterval) {
+      _lastSentAt = now;
+      widget.onVolumeChanged(value);
+    }
+  }
+
+  void _onChangeEnd(double value) {
+    setState(() => _draggingValue = null);
+    _lastSentAt = DateTime.now();
+    widget.onVolumeChanged(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final sliderValue = (_draggingValue ?? widget.volume.level).clamp(0.0, 1.0);
+    final isMuted = widget.volume.muted;
+
+    return Padding(
+      key: const ValueKey('chromecast_volume_bar'),
+      padding: const EdgeInsets.only(top: 4),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              key: const ValueKey('chromecast_mute_button'),
+              icon: Icon(isMuted || sliderValue == 0 ? Icons.volume_off : Icons.volume_up, size: 20),
+              tooltip: isMuted ? l10n.castVolumeUnmute : l10n.castVolumeMute,
+              onPressed: widget.onToggleMute,
+            ),
+            Expanded(
+              child: Slider(
+                key: const ValueKey('chromecast_volume_slider'),
+                value: sliderValue,
+                min: 0.0,
+                max: 1.0,
+                label: '${(sliderValue * 100).round()}%',
+                semanticFormatterCallback: (v) => '${l10n.castVolumeSlider}: ${(v * 100).round()}%',
+                onChanged: _onChanged,
+                onChangeEnd: _onChangeEnd,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

@@ -1129,4 +1129,125 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get save => 'Save';
+
+  @override
+  String get castPickerTitle => 'Cast to receiver';
+
+  @override
+  String get castSectionChromecast => 'Chromecast';
+
+  @override
+  String get castSectionBrowserTv => 'Browser TV';
+
+  @override
+  String get castBrowserTvLabel => 'Browser TV';
+
+  @override
+  String castBrowserTvLabelWithId(String shortId) {
+    return 'Browser TV ($shortId)';
+  }
+
+  @override
+  String castActiveDeviceBanner(String device) {
+    return 'Connected to $device';
+  }
+
+  @override
+  String get castHere => 'Cast here';
+
+  @override
+  String get castScanning => 'Searching for Chromecast devices…';
+
+  @override
+  String get castNoChromecastFound => 'No Chromecast devices found on the local network';
+
+  @override
+  String get castDiscoveryUnavailable => 'Automatic device discovery is unavailable — add a Chromecast by IP address below';
+
+  @override
+  String get castAddByIp => 'Add Chromecast by IP';
+
+  @override
+  String get castPairBrowserTv => 'Pair browser TV';
+
+  @override
+  String get castManualDialogTitle => 'Add Chromecast by IP';
+
+  @override
+  String get castManualHostLabel => 'IP address or hostname';
+
+  @override
+  String get castManualHostHint => '192.168.1.50';
+
+  @override
+  String get castManualPortLabel => 'Port';
+
+  @override
+  String get castManualNameLabel => 'Name (optional)';
+
+  @override
+  String get castManualInvalidHost => 'Enter a valid IP address or hostname';
+
+  @override
+  String get castManualInvalidPort => 'Port must be between 1 and 65535';
+
+  @override
+  String get castRemoveManualDevice => 'Remove saved Chromecast';
+
+  @override
+  String castStatusConnecting(String device) {
+    return 'Connecting to $device…';
+  }
+
+  @override
+  String castStatusLoading(String device) {
+    return 'Loading on $device…';
+  }
+
+  @override
+  String castStatusBuffering(String device) {
+    return 'Buffering on $device…';
+  }
+
+  @override
+  String castStatusPlaying(String device) {
+    return 'Playing on $device';
+  }
+
+  @override
+  String castStatusPaused(String device) {
+    return 'Paused on $device';
+  }
+
+  @override
+  String castStatusReady(String device) {
+    return 'Ready on $device';
+  }
+
+  @override
+  String get castErrorConnectionFailed => 'Could not connect to Chromecast';
+
+  @override
+  String get castErrorLaunchFailed => 'Could not start receiver app on Chromecast';
+
+  @override
+  String get castErrorUnsupportedMedia => 'Chromecast cannot play this format';
+
+  @override
+  String get castErrorPlaybackFailed => 'Playback failed on Chromecast';
+
+  @override
+  String get castErrorConnectionLost => 'Lost connection to Chromecast';
+
+  @override
+  String get castErrorTakenOver => 'Chromecast playback was stopped by another app or device';
+
+  @override
+  String get castVolumeMute => 'Mute';
+
+  @override
+  String get castVolumeUnmute => 'Unmute';
+
+  @override
+  String get castVolumeSlider => 'Chromecast volume';
 }

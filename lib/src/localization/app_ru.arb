@@ -1491,5 +1491,73 @@
     "description": "Subtitle showing how many recordings carry a tag",
     "placeholders": { "count": { "type": "int" } }
   },
-  "save": "Сохранить"
+  "save": "Сохранить",
+
+  "castPickerTitle": "Транслировать на приёмник",
+  "castSectionChromecast": "Chromecast",
+  "castSectionBrowserTv": "Браузерный ТВ",
+  "castBrowserTvLabel": "Браузерный ТВ",
+  "castBrowserTvLabelWithId": "Браузерный ТВ ({shortId})",
+  "@castBrowserTvLabelWithId": {
+    "description": "Row label for a paired browser TV session when multiple live sessions exist",
+    "placeholders": { "shortId": { "type": "String" } }
+  },
+  "castActiveDeviceBanner": "Подключено к «{device}»",
+  "@castActiveDeviceBanner": {
+    "description": "Banner in picker showing the currently connected Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castHere": "Смотреть здесь",
+  "castScanning": "Поиск устройств Chromecast…",
+  "castNoChromecastFound": "Устройства Chromecast в локальной сети не найдены",
+  "castDiscoveryUnavailable": "Автопоиск устройств недоступен — добавьте Chromecast по IP-адресу ниже",
+  "castAddByIp": "Добавить Chromecast по IP",
+  "castPairBrowserTv": "Подключить браузерный ТВ",
+  "castManualDialogTitle": "Добавить Chromecast по IP",
+  "castManualHostLabel": "IP-адрес или имя хоста",
+  "castManualHostHint": "192.168.1.50",
+  "castManualPortLabel": "Порт",
+  "castManualNameLabel": "Название (необязательно)",
+  "castManualInvalidHost": "Введите корректный IP-адрес или имя хоста",
+  "castManualInvalidPort": "Порт должен быть от 1 до 65535",
+  "castRemoveManualDevice": "Удалить сохранённый Chromecast",
+  "castStatusConnecting": "Подключение к «{device}»…",
+  "@castStatusConnecting": {
+    "description": "Status while establishing TLS connection to Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusLoading": "Загрузка на «{device}»…",
+  "@castStatusLoading": {
+    "description": "Status while launching or loading media on Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusBuffering": "Буферизация на «{device}»…",
+  "@castStatusBuffering": {
+    "description": "Status while Chromecast is buffering",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusPlaying": "Воспроизведение на «{device}»",
+  "@castStatusPlaying": {
+    "description": "Status while Chromecast is playing",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusPaused": "Пауза на «{device}»",
+  "@castStatusPaused": {
+    "description": "Status while Chromecast is paused",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusReady": "Готово на «{device}»",
+  "@castStatusReady": {
+    "description": "Status when Chromecast is idle and ready",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castErrorConnectionFailed": "Не удалось подключиться к Chromecast",
+  "castErrorLaunchFailed": "Не удалось запустить проигрыватель на Chromecast",
+  "castErrorUnsupportedMedia": "Chromecast не поддерживает этот формат",
+  "castErrorPlaybackFailed": "Ошибка воспроизведения на Chromecast",
+  "castErrorConnectionLost": "Соединение с Chromecast потеряно",
+  "castErrorTakenOver": "Воспроизведение на Chromecast перехвачено другим приложением или устройством",
+  "castVolumeMute": "Выключить звук",
+  "castVolumeUnmute": "Включить звук",
+  "castVolumeSlider": "Громкость Chromecast"
 }
