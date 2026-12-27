@@ -9,6 +9,13 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.17.0] - 2026-12-27
+
+.Added
+- Chromecast as a cast receiver (`007-chromecast-receiver`): native clients (iOS, Android, Linux/Flatpak, macOS, Windows) discover Cast receivers on the LAN via OS-native DNS-SD (`bonsoir`) or connect to manually saved `host[:port]` endpoints, and control Chromecast directly over pure-Dart Cast v2 using Default Media Receiver (`CC1AD845`) with zero server changes (#21, #241)
+- Unified Cast receiver picker in `MediaDetailsView` combining active/discovered/manual Chromecasts, live paired Browser TV (`/tv`) sessions, manual IP entry, and Browser TV pairing (#21, #241)
+- Full playback, seek, volume, and mute control on Chromecast inside `MediaDetailsView`, session continuity across in-app navigation, playback position writeback respecting `settings.autoViewed`, mutual exclusivity with local playback and Browser TV, and explicit error/takeover reporting (#21, #241)
+
 == [3.16.1] - 2026-12-24
 
 .Fixed
