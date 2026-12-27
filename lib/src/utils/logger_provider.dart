@@ -55,4 +55,5 @@ class AppLoggers {
   static final settings = LoggerFactory.create('Settings');
   static final download = LoggerFactory.create('Download');
   static final ui = LoggerFactory.create('UI');
+  static final cast = LoggerFactory.create('Cast');
 }

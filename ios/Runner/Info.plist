@@ -28,8 +28,14 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_googlecast._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera is used to scan the pairing code shown on the television.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Local network access is used to discover Chromecast devices on your Wi-Fi network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

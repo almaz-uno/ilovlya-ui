@@ -2077,6 +2077,216 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get save;
+
+  /// Title of the unified Cast receiver picker
+  ///
+  /// In en, this message translates to:
+  /// **'Cast to receiver'**
+  String get castPickerTitle;
+
+  /// Section header for Chromecast receivers in the picker
+  ///
+  /// In en, this message translates to:
+  /// **'Chromecast'**
+  String get castSectionChromecast;
+
+  /// Section header for paired browser TV receivers in the picker
+  ///
+  /// In en, this message translates to:
+  /// **'Browser TV'**
+  String get castSectionBrowserTv;
+
+  /// Row label for a paired browser TV session
+  ///
+  /// In en, this message translates to:
+  /// **'Browser TV'**
+  String get castBrowserTvLabel;
+
+  /// Row label for a paired browser TV session when multiple live sessions exist
+  ///
+  /// In en, this message translates to:
+  /// **'Browser TV ({shortId})'**
+  String castBrowserTvLabelWithId(String shortId);
+
+  /// Banner in picker showing the currently connected Chromecast
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to {device}'**
+  String castActiveDeviceBanner(String device);
+
+  /// One-tap action to cast the current recording to the already connected Chromecast
+  ///
+  /// In en, this message translates to:
+  /// **'Cast here'**
+  String get castHere;
+
+  /// Status shown while LAN mDNS discovery is scanning
+  ///
+  /// In en, this message translates to:
+  /// **'Searching for Chromecast devices…'**
+  String get castScanning;
+
+  /// Empty state when mDNS discovery finds no Chromecast devices
+  ///
+  /// In en, this message translates to:
+  /// **'No Chromecast devices found on the local network'**
+  String get castNoChromecastFound;
+
+  /// Non-blocking warning when mDNS discovery fails or Local Network permission is denied
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic device discovery is unavailable — add a Chromecast by IP address below'**
+  String get castDiscoveryUnavailable;
+
+  /// Action opening the manual Chromecast IP entry dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Add Chromecast by IP'**
+  String get castAddByIp;
+
+  /// Action opening the browser TV pairing dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Pair browser TV'**
+  String get castPairBrowserTv;
+
+  /// Title of the manual Chromecast endpoint dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Add Chromecast by IP'**
+  String get castManualDialogTitle;
+
+  /// Host input label in manual Chromecast dialog
+  ///
+  /// In en, this message translates to:
+  /// **'IP address or hostname'**
+  String get castManualHostLabel;
+
+  /// Host input hint in manual Chromecast dialog
+  ///
+  /// In en, this message translates to:
+  /// **'192.168.1.50'**
+  String get castManualHostHint;
+
+  /// Port input label in manual Chromecast dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Port'**
+  String get castManualPortLabel;
+
+  /// Optional friendly name label in manual Chromecast dialog
+  ///
+  /// In en, this message translates to:
+  /// **'Name (optional)'**
+  String get castManualNameLabel;
+
+  /// Validation error for invalid Chromecast host
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid IP address or hostname'**
+  String get castManualInvalidHost;
+
+  /// Validation error for invalid Chromecast port
+  ///
+  /// In en, this message translates to:
+  /// **'Port must be between 1 and 65535'**
+  String get castManualInvalidPort;
+
+  /// Tooltip for deleting a manually saved Chromecast endpoint
+  ///
+  /// In en, this message translates to:
+  /// **'Remove saved Chromecast'**
+  String get castRemoveManualDevice;
+
+  /// Status while establishing TLS connection to Chromecast
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to {device}…'**
+  String castStatusConnecting(String device);
+
+  /// Status while launching or loading media on Chromecast
+  ///
+  /// In en, this message translates to:
+  /// **'Loading on {device}…'**
+  String castStatusLoading(String device);
+
+  /// Status while Chromecast is buffering
+  ///
+  /// In en, this message translates to:
+  /// **'Buffering on {device}…'**
+  String castStatusBuffering(String device);
+
+  /// Status while Chromecast is playing
+  ///
+  /// In en, this message translates to:
+  /// **'Playing on {device}'**
+  String castStatusPlaying(String device);
+
+  /// Status while Chromecast is paused
+  ///
+  /// In en, this message translates to:
+  /// **'Paused on {device}'**
+  String castStatusPaused(String device);
+
+  /// Status when Chromecast is idle and ready
+  ///
+  /// In en, this message translates to:
+  /// **'Ready on {device}'**
+  String castStatusReady(String device);
+
+  /// Error when TLS connection or handshake to Chromecast fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not connect to Chromecast'**
+  String get castErrorConnectionFailed;
+
+  /// Error when launching Default Media Receiver fails
+  ///
+  /// In en, this message translates to:
+  /// **'Could not start receiver app on Chromecast'**
+  String get castErrorLaunchFailed;
+
+  /// Error when Chromecast rejects the media with LOAD_FAILED
+  ///
+  /// In en, this message translates to:
+  /// **'Chromecast cannot play this format'**
+  String get castErrorUnsupportedMedia;
+
+  /// Error when Chromecast reports media playback error
+  ///
+  /// In en, this message translates to:
+  /// **'Playback failed on Chromecast'**
+  String get castErrorPlaybackFailed;
+
+  /// Error when Chromecast socket drops or heartbeat times out
+  ///
+  /// In en, this message translates to:
+  /// **'Lost connection to Chromecast'**
+  String get castErrorConnectionLost;
+
+  /// Notice when another app or sender takes over the Chromecast
+  ///
+  /// In en, this message translates to:
+  /// **'Chromecast playback was stopped by another app or device'**
+  String get castErrorTakenOver;
+
+  /// Tooltip for muting Chromecast audio
+  ///
+  /// In en, this message translates to:
+  /// **'Mute'**
+  String get castVolumeMute;
+
+  /// Tooltip for unmuting Chromecast audio
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute'**
+  String get castVolumeUnmute;
+
+  /// Semantic label for Chromecast volume slider
+  ///
+  /// In en, this message translates to:
+  /// **'Chromecast volume'**
+  String get castVolumeSlider;
 }
 
 class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {

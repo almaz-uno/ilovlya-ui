@@ -27,6 +27,8 @@ finish-args:
   - --talk-name=org.gnome.SessionManager
   # NetworkManager on the system bus, which connectivity_plus asks through background_downloader
   - --system-talk-name=org.freedesktop.NetworkManager
+  # Avahi on the system bus for LAN Chromecast mDNS discovery (bonsoir_linux)
+  - --system-talk-name=org.freedesktop.Avahi
   - --env=LD_LIBRARY_PATH=/app/lib
   # GDK_GL is set here for `flatpak info` and anything else that reads the metadata, and again in /app/bin/ilovlya below,
   # which is what takes effect. No EGL vendor or Vulkan ICD list here: the runtime's GL extension picks the driver,

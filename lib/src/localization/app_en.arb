@@ -1639,5 +1639,100 @@
     "placeholders": { "count": { "type": "int" } }
   },
   "save": "Save",
-  "@save": { "description": "Generic save button" }
+  "@save": { "description": "Generic save button" },
+
+  "castPickerTitle": "Cast to receiver",
+  "@castPickerTitle": { "description": "Title of the unified Cast receiver picker" },
+  "castSectionChromecast": "Chromecast",
+  "@castSectionChromecast": { "description": "Section header for Chromecast receivers in the picker" },
+  "castSectionBrowserTv": "Browser TV",
+  "@castSectionBrowserTv": { "description": "Section header for paired browser TV receivers in the picker" },
+  "castBrowserTvLabel": "Browser TV",
+  "@castBrowserTvLabel": { "description": "Row label for a paired browser TV session" },
+  "castBrowserTvLabelWithId": "Browser TV ({shortId})",
+  "@castBrowserTvLabelWithId": {
+    "description": "Row label for a paired browser TV session when multiple live sessions exist",
+    "placeholders": { "shortId": { "type": "String" } }
+  },
+  "castActiveDeviceBanner": "Connected to {device}",
+  "@castActiveDeviceBanner": {
+    "description": "Banner in picker showing the currently connected Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castHere": "Cast here",
+  "@castHere": { "description": "One-tap action to cast the current recording to the already connected Chromecast" },
+  "castScanning": "Searching for Chromecast devices…",
+  "@castScanning": { "description": "Status shown while LAN mDNS discovery is scanning" },
+  "castNoChromecastFound": "No Chromecast devices found on the local network",
+  "@castNoChromecastFound": { "description": "Empty state when mDNS discovery finds no Chromecast devices" },
+  "castDiscoveryUnavailable": "Automatic device discovery is unavailable — add a Chromecast by IP address below",
+  "@castDiscoveryUnavailable": { "description": "Non-blocking warning when mDNS discovery fails or Local Network permission is denied" },
+  "castAddByIp": "Add Chromecast by IP",
+  "@castAddByIp": { "description": "Action opening the manual Chromecast IP entry dialog" },
+  "castPairBrowserTv": "Pair browser TV",
+  "@castPairBrowserTv": { "description": "Action opening the browser TV pairing dialog" },
+  "castManualDialogTitle": "Add Chromecast by IP",
+  "@castManualDialogTitle": { "description": "Title of the manual Chromecast endpoint dialog" },
+  "castManualHostLabel": "IP address or hostname",
+  "@castManualHostLabel": { "description": "Host input label in manual Chromecast dialog" },
+  "castManualHostHint": "192.168.1.50",
+  "@castManualHostHint": { "description": "Host input hint in manual Chromecast dialog" },
+  "castManualPortLabel": "Port",
+  "@castManualPortLabel": { "description": "Port input label in manual Chromecast dialog" },
+  "castManualNameLabel": "Name (optional)",
+  "@castManualNameLabel": { "description": "Optional friendly name label in manual Chromecast dialog" },
+  "castManualInvalidHost": "Enter a valid IP address or hostname",
+  "@castManualInvalidHost": { "description": "Validation error for invalid Chromecast host" },
+  "castManualInvalidPort": "Port must be between 1 and 65535",
+  "@castManualInvalidPort": { "description": "Validation error for invalid Chromecast port" },
+  "castRemoveManualDevice": "Remove saved Chromecast",
+  "@castRemoveManualDevice": { "description": "Tooltip for deleting a manually saved Chromecast endpoint" },
+  "castStatusConnecting": "Connecting to {device}…",
+  "@castStatusConnecting": {
+    "description": "Status while establishing TLS connection to Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusLoading": "Loading on {device}…",
+  "@castStatusLoading": {
+    "description": "Status while launching or loading media on Chromecast",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusBuffering": "Buffering on {device}…",
+  "@castStatusBuffering": {
+    "description": "Status while Chromecast is buffering",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusPlaying": "Playing on {device}",
+  "@castStatusPlaying": {
+    "description": "Status while Chromecast is playing",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusPaused": "Paused on {device}",
+  "@castStatusPaused": {
+    "description": "Status while Chromecast is paused",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castStatusReady": "Ready on {device}",
+  "@castStatusReady": {
+    "description": "Status when Chromecast is idle and ready",
+    "placeholders": { "device": { "type": "String" } }
+  },
+  "castErrorConnectionFailed": "Could not connect to Chromecast",
+  "@castErrorConnectionFailed": { "description": "Error when TLS connection or handshake to Chromecast fails" },
+  "castErrorLaunchFailed": "Could not start receiver app on Chromecast",
+  "@castErrorLaunchFailed": { "description": "Error when launching Default Media Receiver fails" },
+  "castErrorUnsupportedMedia": "Chromecast cannot play this format",
+  "@castErrorUnsupportedMedia": { "description": "Error when Chromecast rejects the media with LOAD_FAILED" },
+  "castErrorPlaybackFailed": "Playback failed on Chromecast",
+  "@castErrorPlaybackFailed": { "description": "Error when Chromecast reports media playback error" },
+  "castErrorConnectionLost": "Lost connection to Chromecast",
+  "@castErrorConnectionLost": { "description": "Error when Chromecast socket drops or heartbeat times out" },
+  "castErrorTakenOver": "Chromecast playback was stopped by another app or device",
+  "@castErrorTakenOver": { "description": "Notice when another app or sender takes over the Chromecast" },
+  "castVolumeMute": "Mute",
+  "@castVolumeMute": { "description": "Tooltip for muting Chromecast audio" },
+  "castVolumeUnmute": "Unmute",
+  "@castVolumeUnmute": { "description": "Tooltip for unmuting Chromecast audio" },
+  "castVolumeSlider": "Chromecast volume",
+  "@castVolumeSlider": { "description": "Semantic label for Chromecast volume slider" }
 }
