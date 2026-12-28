@@ -531,7 +531,7 @@ final class ChromecastSessionProvider
   }
 }
 
-String _$chromecastSessionHash() => r'112fdf2a68da068ca9ee7651b86c29268764df16';
+String _$chromecastSessionHash() => r'8b7e84323e5ada74710c537d77caae72dd5e3b10';
 
 /// Global Chromecast session controller surviving navigation across screens.
 

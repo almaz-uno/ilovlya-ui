@@ -21,6 +21,7 @@ dependencies:
   audio_video_progress_bar: ^2.0.2
   background_downloader: ^9.5.6
   bonsoir: ^7.1.6
+  crypto: ^3.0.6
   device_info_plus: ^13.2.0
   flutter:
     sdk: flutter

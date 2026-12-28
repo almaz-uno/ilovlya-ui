@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:background_downloader/background_downloader.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:universal_platform/universal_platform.dart';
@@ -35,7 +37,9 @@ class LocalDTNotifier extends _$LocalDTNotifier {
         case TaskStatusUpdate _:
           ldt.status = update.status;
           if (update.status.isFinalState) {
-            ref.invalidate(rawMediaListProvider);
+            if (ref.exists(rawMediaListProvider)) {
+              unawaited(ref.read(rawMediaListProvider.notifier).refreshLocalFileFlags());
+            }
             ref.invalidate(downloadsProvider(update.task.taskId));
           }
         case TaskProgressUpdate _:

@@ -360,5 +360,74 @@ void main() {
       expect(find.text('Connect to a television'), findsOneWidget);
       expect(find.text('Cast to receiver'), findsNothing);
     });
+
+    testWidgets('renders Chromecast diagnostic errorDetails in status line on LOAD_FAILED 102', (tester) async {
+      final transport = FakeCastTransport();
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+                'volume': {'controlType': 'attenuation', 'level': 0.7, 'muted': false, 'stepInterval': 0.05},
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {'type': 'LOAD_FAILED', 'requestId': reqId, 'detailedErrorCode': 102},
+          );
+        }
+      };
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: disableProviderRetry,
+          overrides: [
+            settingsProvider.overrideWith(_Settings.new),
+            localDTProvider.overrideWith(_LocalDT.new),
+            downloadsProvider('rec-cast').overrideWith(() => _Downloads([readyDownload])),
+            recordingProvider('rec-cast').overrideWith(() => _Recording(recording)),
+            thumbnailDataProvider(recording.thumbnailUrl).overrideWith(_Thumb.new),
+            tagsProvider.overrideWith(_Tags.new),
+            putPositionProvider.overrideWith((ref, args) async {}),
+            castSupportedProvider.overrideWithValue(true),
+            castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+            castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+            castDiscoverySourceProvider.overrideWithValue(_StaticDiscovery(const [livingRoom])),
+            tvSessionsProvider.overrideWith((ref) async => const []),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: Locale('en'),
+            home: MediaDetailsView(id: 'rec-cast'),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byKey(const ValueKey('cast_action_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Гостиная'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('chromecast_status_line')), findsOneWidget);
+      expect(find.text('Playback failed on Chromecast (LOAD_FAILED: 102 MEDIA_DECODE)'), findsOneWidget);
+    });
   });
 }

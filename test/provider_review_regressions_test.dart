@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:ilovlya/src/api/api_riverpod.dart';
 import 'package:ilovlya/src/api/directories_riverpod.dart';
 import 'package:ilovlya/src/api/downloads_riverpod.dart';
@@ -81,69 +83,75 @@ void main() {
     final localOnly = recording('r2', title: 'Offline recording');
     File(p.join(places.recordings().path, localOnly.id)).writeAsStringSync(jsonEncode(localOnly.toJson()));
     final remote = recording('r1', title: 'Server recording');
-    final c = container(
-      overrides: [
-        listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async => [remote]),
-      ],
-    );
-    addTearDown(c.dispose);
-    final subscription = c.listen(mediaListProvider, (_, _) {});
-    expect((await c.read(mediaListProvider.future)).map((r) => r.id), ['r2']);
+    await http.runWithClient(() async {
+      final c = container(
+        overrides: [
+          listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async => [remote]),
+        ],
+      );
+      addTearDown(c.dispose);
+      final subscription = c.listen(mediaListProvider, (_, _) {});
+      expect((await c.read(mediaListProvider.future)).map((r) => r.id), ['r2']);
 
-    await c.read(mediaListProvider.notifier).refreshFromServer();
+      await c.read(mediaListProvider.notifier).refreshFromServer();
 
-    final ids = c.read(mediaListProvider).requireValue.map((r) => r.id).toSet();
-    expect(ids, {'r1', 'r2'});
-    subscription.close();
+      final ids = c.read(mediaListProvider).requireValue.map((r) => r.id).toSet();
+      expect(ids, {'r1', 'r2'});
+      subscription.close();
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 
   test('server refresh uses the search phrase changed while the request is pending', () async {
     final response = Completer<List<RecordingInfo>>();
     final started = Completer<void>();
-    final c = container(
-      overrides: [
-        rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
-        listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) {
-          started.complete();
-          return response.future;
-        }),
-      ],
-    );
-    addTearDown(c.dispose);
-    final subscription = c.listen(mediaListProvider, (_, _) {});
-    final phraseSubscription = c.listen(searchPhraseProvider, (_, _) {});
-    await c.read(mediaListProvider.future);
+    await http.runWithClient(() async {
+      final c = container(
+        overrides: [
+          rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
+          listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) {
+            started.complete();
+            return response.future;
+          }),
+        ],
+      );
+      addTearDown(c.dispose);
+      final subscription = c.listen(mediaListProvider, (_, _) {});
+      final phraseSubscription = c.listen(searchPhraseProvider, (_, _) {});
+      await c.read(mediaListProvider.future);
 
-    final refresh = c.read(mediaListProvider.notifier).refreshFromServer();
-    await started.future;
-    c.read(searchPhraseProvider.notifier).setPhrase('needle_exact_token_597');
-    response.complete([recording('match', title: 'A needle_exact_token_597 in the title'), recording('other', title: 'Unrelated title')]);
-    await refresh;
+      final refresh = c.read(mediaListProvider.notifier).refreshFromServer();
+      await started.future;
+      c.read(searchPhraseProvider.notifier).setPhrase('needle_exact_token_597');
+      response.complete([recording('match', title: 'A needle_exact_token_597 in the title'), recording('other', title: 'Unrelated title')]);
+      await refresh;
 
-    expect(c.read(mediaListProvider).requireValue.map((r) => r.id), ['match']);
-    subscription.close();
-    phraseSubscription.close();
+      expect(c.read(mediaListProvider).requireValue.map((r) => r.id), ['match']);
+      subscription.close();
+      phraseSubscription.close();
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 
-  test('server refresh preserves duplicate recording IDs from disk', () async {
+  test('server refresh deduplicates recordings by ID without re-reading disk', () async {
     final duplicate = recording('r1', title: 'Local copy');
     File(p.join(places.recordings().path, 'legacy-copy')).writeAsStringSync(jsonEncode(duplicate.toJson()));
     final response = recording('r1', title: 'Server copy');
-    final c = container(
-      overrides: [
-        rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
-        listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async => [response]),
-      ],
-    );
-    addTearDown(c.dispose);
-    final subscription = c.listen(mediaListProvider, (_, _) {});
-    await c.read(mediaListProvider.future);
+    await http.runWithClient(() async {
+      final c = container(
+        overrides: [
+          rawMediaListProvider.overrideWith(_RefreshableRawMediaList.new),
+          listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async => [response]),
+        ],
+      );
+      addTearDown(c.dispose);
+      final subscription = c.listen(mediaListProvider, (_, _) {});
+      await c.read(mediaListProvider.future);
 
-    await c.read(mediaListProvider.notifier).refreshFromServer();
+      await c.read(mediaListProvider.notifier).refreshFromServer();
 
-    final recordings = c.read(mediaListProvider).requireValue.where((r) => r.id == 'r1').toList();
-    expect(recordings, hasLength(2));
-    expect(recordings.map((r) => r.title), containsAll(['Local copy', 'Server copy']));
-    subscription.close();
+      final recordings = c.read(mediaListProvider).requireValue.where((r) => r.id == 'r1').toList();
+      expect(recordings, hasLength(1));
+      expect(recordings.single.title, 'Server copy');
+      subscription.close();
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 }

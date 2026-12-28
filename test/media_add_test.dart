@@ -20,7 +20,7 @@ class _TestMediaListNotifier extends MediaListNotifier {
   Future<List<RecordingInfo>> build() async => [];
 
   @override
-  Future<void> refreshFromServer() async {}
+  Future<void> refreshFromServer({bool force = false}) async {}
 }
 
 const _thumbnail = 'https://example.test/thumbnail.png';

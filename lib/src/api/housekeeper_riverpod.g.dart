@@ -34,7 +34,7 @@ final class LocalMediaHousekeeperProvider
 }
 
 String _$localMediaHousekeeperHash() =>
-    r'e429153b5ffc48f6799376632478279404b10681';
+    r'aa7e58022115f757d93d0d4818a296c73516ec8c';
 
 abstract class _$LocalMediaHousekeeper extends $AsyncNotifier<(int, int)> {
   FutureOr<(int, int)> build();
@@ -78,7 +78,7 @@ final class LocalDataNotifierProvider
   LocalDataNotifier create() => LocalDataNotifier();
 }
 
-String _$localDataNotifierHash() => r'9a4c1310c07c80c2a7c34a67f7c32f9baaa6e19d';
+String _$localDataNotifierHash() => r'ca113114503b3022c902e26af2162e6ff81a9e18';
 
 abstract class _$LocalDataNotifier extends $AsyncNotifier<int> {
   FutureOr<int> build();

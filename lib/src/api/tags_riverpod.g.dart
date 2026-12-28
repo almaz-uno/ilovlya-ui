@@ -74,7 +74,7 @@ final class TagsNotifierProvider
   TagsNotifier create() => TagsNotifier();
 }
 
-String _$tagsNotifierHash() => r'eac6c332e1b25c6c98b6a695c0c7cb17017fc33d';
+String _$tagsNotifierHash() => r'1051585bda01e73864237894b3e0358e14ccd96d';
 
 abstract class _$TagsNotifier extends $AsyncNotifier<TagsState> {
   FutureOr<TagsState> build();

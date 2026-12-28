@@ -1,9 +1,55 @@
 import 'dart:async';
 import 'dart:math';
 
+import '../utils/logger_provider.dart';
 import 'cast_message.dart';
 import 'cast_models.dart';
 import 'cast_transport.dart';
+
+const Map<int, String> _castDetailedErrorLabels = <int, String>{
+  100: 'MEDIA_UNKNOWN',
+  101: 'MEDIA_ABORTED',
+  102: 'MEDIA_DECODE',
+  103: 'MEDIA_NETWORK',
+  104: 'MEDIA_SRC_NOT_SUPPORTED',
+  900: 'LOAD_FAILED',
+  901: 'LOAD_CANCELLED',
+  902: 'LOAD_INTERRUPTED',
+  903: 'INVALID_COMMAND',
+  904: 'INVALID_MEDIA_SESSION_ID',
+  905: 'SKIP_LIMIT_REACHED',
+  906: 'NOT_SUPPORTED',
+};
+
+/// Classifies a Cast media failure into a UI [CastErrorKind] and concise
+/// diagnostic detail string (e.g. `LOAD_FAILED: 102 MEDIA_DECODE`).
+(CastErrorKind kind, String detail) classifyCastMediaError({
+  required String messageType,
+  int? detailedErrorCode,
+  String? reason,
+}) {
+  final trimmedReason = reason?.trim();
+  final normalizedReason = (trimmedReason != null && trimmedReason.isNotEmpty) ? trimmedReason : null;
+
+  final isUnsupported = detailedErrorCode == 104 ||
+      detailedErrorCode == 906 ||
+      normalizedReason == 'NOT_SUPPORTED';
+  final kind = isUnsupported ? CastErrorKind.unsupportedMedia : CastErrorKind.playbackFailed;
+
+  final String detail;
+  if (detailedErrorCode != null) {
+    final label = _castDetailedErrorLabels[detailedErrorCode];
+    detail = label != null
+        ? '$messageType: $detailedErrorCode $label'
+        : '$messageType: code $detailedErrorCode';
+  } else if (normalizedReason != null) {
+    detail = '$messageType: $normalizedReason';
+  } else {
+    detail = messageType;
+  }
+
+  return (kind, detail);
+}
 
 /// Standard Cast v2 namespaces.
 const String castNamespaceConnection = 'urn:x-cast:com.google.cast.tp.connection';
@@ -150,10 +196,17 @@ class CastClient {
 
     final statusCompleter = Completer<void>();
     _initialStatusCompleter = statusCompleter;
-    await _sendJson(castReceiverDestinationId, castNamespaceReceiver, {
-      'type': 'GET_STATUS',
-      'requestId': _nextRequestId(),
-    });
+    try {
+      await _sendJson(castReceiverDestinationId, castNamespaceReceiver, {
+        'type': 'GET_STATUS',
+        'requestId': _nextRequestId(),
+      });
+    } catch (_) {
+      if (identical(_initialStatusCompleter, statusCompleter)) {
+        _initialStatusCompleter = null;
+      }
+      rethrow;
+    }
 
     await statusCompleter.future.timeout(
       timeout,
@@ -176,11 +229,18 @@ class CastClient {
     final completer = Completer<void>();
     _launchCompleter = completer;
 
-    await _sendJson(castReceiverDestinationId, castNamespaceReceiver, {
-      'type': 'LAUNCH',
-      'appId': defaultMediaReceiverAppId,
-      'requestId': _nextRequestId(),
-    });
+    try {
+      await _sendJson(castReceiverDestinationId, castNamespaceReceiver, {
+        'type': 'LAUNCH',
+        'appId': defaultMediaReceiverAppId,
+        'requestId': _nextRequestId(),
+      });
+    } catch (_) {
+      if (identical(_launchCompleter, completer)) {
+        _launchCompleter = null;
+      }
+      rethrow;
+    }
 
     await completer.future.timeout(
       timeout,
@@ -236,18 +296,26 @@ class CastClient {
         ],
     };
 
-    await _sendJson(tid, castNamespaceMedia, {
-      'type': 'LOAD',
-      'requestId': reqId,
-      'autoplay': true,
-      'currentTime': currentTime < 0 ? 0 : currentTime,
-      'media': {
-        'contentId': contentUrl,
-        'streamType': 'BUFFERED',
-        'contentType': contentType,
-        'metadata': metadata,
-      },
-    });
+    try {
+      await _sendJson(tid, castNamespaceMedia, {
+        'type': 'LOAD',
+        'requestId': reqId,
+        'autoplay': true,
+        'currentTime': currentTime < 0 ? 0 : currentTime,
+        'media': {
+          'contentId': contentUrl,
+          'streamType': 'BUFFERED',
+          'contentType': contentType,
+          'metadata': metadata,
+        },
+      });
+    } catch (_) {
+      if (identical(_loadCompleter, completer)) {
+        _loadCompleter = null;
+        _pendingLoadRequestId = null;
+      }
+      rethrow;
+    }
 
     await completer.future.timeout(
       timeout,
@@ -571,19 +639,45 @@ class CastClient {
     final requestId = (json['requestId'] as num?)?.toInt();
 
     if (type == 'LOAD_FAILED' || type == 'LOAD_CANCELLED') {
-      final reason = json['detailedErrorCode']?.toString() ?? json['reason']?.toString();
+      final extendedStatus = json['extendedStatus'];
+      final extendedMap = extendedStatus is Map<String, dynamic> ? extendedStatus : null;
+      final detailedErrorCode =
+          (json['detailedErrorCode'] as num?)?.toInt() ?? (extendedMap?['detailedErrorCode'] as num?)?.toInt();
+      final reason = json['reason']?.toString() ?? extendedMap?['reason']?.toString();
+      final (kind, detail) = classifyCastMediaError(
+        messageType: type!,
+        detailedErrorCode: detailedErrorCode,
+        reason: reason,
+      );
+      AppLoggers.cast.w(
+        'Chromecast media error: type=$type, detailedErrorCode=$detailedErrorCode, '
+        'reason=$reason, extendedStatus=$extendedStatus, contentUrl=$_expectedContentUrl',
+      );
       _pendingLoadRequestId = null;
-      _completeLoadError(StateError('Media load failed ($type): $reason'));
-      _emit(CastMediaErrorEvent(kind: CastErrorKind.unsupportedMedia, reason: reason));
+      _emit(CastMediaErrorEvent(kind: kind, reason: detail));
+      _completeLoadError(StateError('Media load failed ($detail)'));
       return;
     }
 
     if (type == 'INVALID_REQUEST') {
-      final reason = json['reason']?.toString();
+      final extendedStatus = json['extendedStatus'];
+      final extendedMap = extendedStatus is Map<String, dynamic> ? extendedStatus : null;
+      final detailedErrorCode =
+          (json['detailedErrorCode'] as num?)?.toInt() ?? (extendedMap?['detailedErrorCode'] as num?)?.toInt();
+      final reason = json['reason']?.toString() ?? extendedMap?['reason']?.toString();
       if (_pendingLoadRequestId != null && (requestId == null || requestId == _pendingLoadRequestId)) {
+        final (kind, detail) = classifyCastMediaError(
+          messageType: type!,
+          detailedErrorCode: detailedErrorCode,
+          reason: reason,
+        );
+        AppLoggers.cast.w(
+          'Chromecast media error: type=$type, detailedErrorCode=$detailedErrorCode, '
+          'reason=$reason, extendedStatus=$extendedStatus, contentUrl=$_expectedContentUrl',
+        );
         _pendingLoadRequestId = null;
-        _completeLoadError(StateError('Media load invalid request: $reason'));
-        _emit(CastMediaErrorEvent(kind: CastErrorKind.unsupportedMedia, reason: reason));
+        _emit(CastMediaErrorEvent(kind: kind, reason: detail));
+        _completeLoadError(StateError('Media load invalid request ($detail)'));
       }
       return;
     }
@@ -670,8 +764,22 @@ class CastClient {
     }
 
     if (playerState == 'IDLE' && idleReason == 'ERROR') {
+      final extendedStatus = item['extendedStatus'];
+      final extendedMap = extendedStatus is Map<String, dynamic> ? extendedStatus : null;
+      final detailedErrorCode =
+          (extendedMap?['detailedErrorCode'] as num?)?.toInt() ?? (item['detailedErrorCode'] as num?)?.toInt();
+      final reason = extendedMap?['reason']?.toString() ?? item['reason']?.toString();
+      final (kind, detail) = classifyCastMediaError(
+        messageType: 'ERROR',
+        detailedErrorCode: detailedErrorCode,
+        reason: reason,
+      );
+      AppLoggers.cast.w(
+        'Chromecast media error: type=MEDIA_STATUS(IDLE/ERROR), detailedErrorCode=$detailedErrorCode, '
+        'reason=$reason, extendedStatus=$extendedStatus, contentUrl=${contentId ?? _expectedContentUrl}',
+      );
       _mediaSessionId = null;
-      _emit(const CastMediaErrorEvent(kind: CastErrorKind.playbackFailed, reason: 'ERROR'));
+      _emit(CastMediaErrorEvent(kind: kind, reason: detail));
       return;
     }
 

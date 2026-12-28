@@ -347,7 +347,50 @@ void main() {
       expect(client.isClosed, isTrue);
     });
 
-    test('emits unsupportedMedia on LOAD_FAILED and playbackFailed on idleReason ERROR', () async {
+    test('classifyCastMediaError classifies unsupported vs playback failures and formats concise diagnostic details', () {
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 104),
+        (CastErrorKind.unsupportedMedia, 'LOAD_FAILED: 104 MEDIA_SRC_NOT_SUPPORTED'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 906),
+        (CastErrorKind.unsupportedMedia, 'LOAD_FAILED: 906 NOT_SUPPORTED'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'INVALID_REQUEST', reason: 'NOT_SUPPORTED'),
+        (CastErrorKind.unsupportedMedia, 'INVALID_REQUEST: NOT_SUPPORTED'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 102),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: 102 MEDIA_DECODE'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 103),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: 103 MEDIA_NETWORK'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 101),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: 101 MEDIA_ABORTED'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 900),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: 900 LOAD_FAILED'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', detailedErrorCode: 305),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: code 305'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED', reason: 'INVALID_PARAMS'),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED: INVALID_PARAMS'),
+      );
+      expect(
+        classifyCastMediaError(messageType: 'LOAD_FAILED'),
+        (CastErrorKind.playbackFailed, 'LOAD_FAILED'),
+      );
+    });
+
+    test('classifies LOAD_FAILED error codes and MEDIA_STATUS idleReason ERROR with extendedStatus', () async {
       final transport = FakeCastTransport();
       final client = CastClient(
         transport: transport,
@@ -357,6 +400,8 @@ void main() {
       );
       final errors = <CastMediaErrorEvent>[];
       client.events.where((e) => e is CastMediaErrorEvent).cast<CastMediaErrorEvent>().listen(errors.add);
+
+      Map<String, dynamic> loadErrorPayload = {'type': 'LOAD_FAILED', 'detailedErrorCode': 104};
 
       transport.onSend = (msg) {
         final json = msg.decodeJsonPayload()!;
@@ -382,21 +427,77 @@ void main() {
             sourceId: 't1',
             destinationId: client.senderId,
             namespace: castNamespaceMedia,
-            payload: {'type': 'LOAD_FAILED', 'requestId': reqId, 'detailedErrorCode': 104},
+            payload: {...loadErrorPayload, 'requestId': reqId},
           );
         }
       };
 
       await client.connect();
       await client.ensureDefaultReceiver();
+
+      // 104 -> unsupportedMedia with diagnostic label
       await expectLater(
         client.load(contentUrl: 'https://ilovlya.space/bad.mkv', contentType: 'video/x-matroska', title: 'Bad'),
         throwsStateError,
       );
       await Future<void>.delayed(Duration.zero);
       expect(errors.last.kind, CastErrorKind.unsupportedMedia);
+      expect(errors.last.reason, 'LOAD_FAILED: 104 MEDIA_SRC_NOT_SUPPORTED');
 
-      // Also verify MEDIA_STATUS idleReason ERROR.
+      // 102 -> playbackFailed with MEDIA_DECODE
+      loadErrorPayload = {'type': 'LOAD_FAILED', 'detailedErrorCode': 102};
+      await expectLater(
+        client.load(contentUrl: 'https://ilovlya.space/bad-decode.mp4', contentType: 'video/mp4', title: 'Decode'),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(errors.last.kind, CastErrorKind.playbackFailed);
+      expect(errors.last.reason, 'LOAD_FAILED: 102 MEDIA_DECODE');
+
+      // 103 -> playbackFailed with MEDIA_NETWORK
+      loadErrorPayload = {'type': 'LOAD_FAILED', 'detailedErrorCode': 103};
+      await expectLater(
+        client.load(contentUrl: 'https://ilovlya.space/net.mp4', contentType: 'video/mp4', title: 'Network'),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(errors.last.kind, CastErrorKind.playbackFailed);
+      expect(errors.last.reason, 'LOAD_FAILED: 103 MEDIA_NETWORK');
+
+      // Generic LOAD_FAILED without detailedErrorCode -> playbackFailed
+      loadErrorPayload = {'type': 'LOAD_FAILED'};
+      await expectLater(
+        client.load(contentUrl: 'https://ilovlya.space/generic.mp4', contentType: 'video/mp4', title: 'Generic'),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(errors.last.kind, CastErrorKind.playbackFailed);
+      expect(errors.last.reason, 'LOAD_FAILED');
+
+      // MEDIA_STATUS idleReason ERROR with extendedStatus.detailedErrorCode
+      transport.receiveJson(
+        sourceId: 't1',
+        destinationId: client.senderId,
+        namespace: castNamespaceMedia,
+        payload: {
+          'type': 'MEDIA_STATUS',
+          'requestId': 0,
+          'status': [
+            {
+              'mediaSessionId': 1,
+              'playerState': 'IDLE',
+              'idleReason': 'ERROR',
+              'currentTime': 5,
+              'extendedStatus': {'detailedErrorCode': 102},
+            },
+          ],
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(errors.last.kind, CastErrorKind.playbackFailed);
+      expect(errors.last.reason, 'ERROR: 102 MEDIA_DECODE');
+
+      // MEDIA_STATUS idleReason ERROR without extendedStatus
       transport.receiveJson(
         sourceId: 't1',
         destinationId: client.senderId,
@@ -411,6 +512,7 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(errors.last.kind, CastErrorKind.playbackFailed);
+      expect(errors.last.reason, 'ERROR');
 
       await client.disconnect(stopApp: false);
     });

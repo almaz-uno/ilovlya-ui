@@ -14,6 +14,7 @@ import 'package:ilovlya/src/model/local_download.dart';
 import 'package:ilovlya/src/model/settings.dart';
 import 'package:ilovlya/src/settings/settings_provider.dart';
 import 'package:ilovlya/src/utils/provider_retry.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// The token the server accepts; any other is answered 401.
 const _good = 'good';
@@ -62,6 +63,11 @@ class _Server {
       return http.Response('{"message":"code=401, message=auth token is invalid"}', 401);
     }
     return switch (req.url.path) {
+      '/api/recordings/sync' => http.Response(
+          '{"cursor":"2026-12-28T07:00:00Z","fs_etag":"0","total_count":0,"has_more":false,"recordings":[]}',
+          200,
+          headers: {'etag': 'W/"sync:0:0:0:0"'},
+        ),
       '/api/recordings' => http.Response('[]', 200),
       '/api/tenant' => http.Response('{"id":"t","telegram_id":1}', 200),
       _ => http.Response('', 404),
@@ -79,6 +85,7 @@ void main() {
   late _Settings settings;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     dir = Directory.systemTemp.createTempSync('media_list_polling');
     server = _Server();
     mediaListPlayerPlaying = () => false;
@@ -122,7 +129,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Refresh list'));
       await pass(tester, 1);
-      expect(server.of('/api/recordings'), hasLength(1));
+      expect(server.of('/api/recordings/sync'), hasLength(1));
       await pass(tester, 90);
       expect(server.requests, hasLength(1), reason: 'the refresh asked for does not start polling with no token');
     });
@@ -131,7 +138,7 @@ void main() {
   testWidgets('after a 401 the periodic refresh stops until the token changes, and the user is told', (tester) async {
     await run(tester, () async {
       await show(tester, 'refused', 150);
-      expect(server.of('/api/recordings'), [0], reason: 'only the pull as the list is shown');
+      expect(server.of('/api/recordings/sync'), [0], reason: 'only the pull as the list is shown');
       expect(server.of('/api/tenant'), anyOf(isEmpty, [0]), reason: 'asked for at most as the list is shown: the 401 of the list may come first');
       expect(find.text(_unauthorized), findsOneWidget);
 
@@ -140,7 +147,7 @@ void main() {
       settings.setToken(_good);
       await pass(tester, 65);
       expect(server.requests.first.$1 - changed, lessThan(const Duration(seconds: 1)), reason: 'a new token is tried at once');
-      expect(server.of('/api/recordings'), hasLength(greaterThanOrEqualTo(3)), reason: 'and polled again: at once, then every 30 s');
+      expect(server.of('/api/recordings/sync'), hasLength(greaterThanOrEqualTo(3)), reason: 'and polled again: at once, then every 30 s');
       expect(find.text(_unauthorized), findsNothing);
     });
   });
@@ -149,12 +156,12 @@ void main() {
     await run(tester, () async {
       server.accepted = 'not yet';
       await show(tester, _good, 60);
-      expect(server.of('/api/recordings'), hasLength(1));
+      expect(server.of('/api/recordings/sync'), hasLength(1));
 
       server.accepted = _good; // the token was registered on the server meanwhile
       await tester.tap(find.byTooltip('Refresh list'));
       await pass(tester, 65);
-      expect(server.of('/api/recordings'), hasLength(greaterThanOrEqualTo(4)), reason: 'the refresh asked for, then polling again');
+      expect(server.of('/api/recordings/sync'), hasLength(greaterThanOrEqualTo(4)), reason: 'the refresh asked for, then polling again');
       expect(find.text(_unauthorized), findsNothing);
     });
   });
@@ -163,7 +170,7 @@ void main() {
     await run(tester, () async {
       await show(tester, _good, 151);
       final pulls = [for (var s = 0; s <= 150; s += 30) s];
-      expect(server.of('/api/recordings'), pulls);
+      expect(server.of('/api/recordings/sync'), pulls);
       expect(server.of('/api/tenant'), pulls);
     });
   });
@@ -172,16 +179,16 @@ void main() {
     await run(tester, () async {
       server.acceptingHost = 'right.test';
       await show(tester, _good, 60, serverUrl: 'https://wrong.test');
-      expect(server.of('/api/recordings', host: 'wrong.test'), [0], reason: 'refused: no more polling of the wrong server');
+      expect(server.of('/api/recordings/sync', host: 'wrong.test'), [0], reason: 'refused: no more polling of the wrong server');
       expect(find.text(_unauthorized), findsOneWidget);
 
       final changed = server.now;
       settings.setServerUrl('https://right.test');
       await pass(tester, 65);
-      final right = server.of('/api/recordings', host: 'right.test');
+      final right = server.of('/api/recordings/sync', host: 'right.test');
       expect(right.first - changed.inSeconds, lessThanOrEqualTo(1), reason: 'the new server is tried at once');
       expect(right, hasLength(greaterThanOrEqualTo(3)), reason: 'and polled: at once, then every 30 s');
-      expect(server.of('/api/recordings', host: 'wrong.test'), [0]);
+      expect(server.of('/api/recordings/sync', host: 'wrong.test'), [0]);
       expect(find.text(_unauthorized), findsNothing);
     });
   });
@@ -193,13 +200,13 @@ void main() {
         ..hold = Completer<void>()
         ..heldHost = 'wrong.test';
       await show(tester, _good, 1, serverUrl: 'https://wrong.test');
-      expect(server.of('/api/recordings', host: 'wrong.test'), [0], reason: 'sent, its answer held');
+      expect(server.of('/api/recordings/sync', host: 'wrong.test'), [0], reason: 'sent, its answer held');
 
       settings.setServerUrl('https://right.test');
       await pass(tester, 1);
       server.hold!.complete(); // the former server refuses the token now, after the change
       await pass(tester, 65);
-      expect(server.of('/api/recordings', host: 'right.test'), hasLength(greaterThanOrEqualTo(3)), reason: 'polling goes on');
+      expect(server.of('/api/recordings/sync', host: 'right.test'), hasLength(greaterThanOrEqualTo(3)), reason: 'polling goes on');
       expect(find.text(_unauthorized), findsNothing);
     });
   });

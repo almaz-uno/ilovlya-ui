@@ -38,7 +38,7 @@ class _TestMediaListNotifier extends MediaListNotifier {
   }
 
   @override
-  Future<void> refreshFromServer() async {}
+  Future<void> refreshFromServer({bool force = false}) async {}
 }
 
 class _TestSettingsNotifier extends SettingsNotifier {

@@ -304,7 +304,8 @@ class ChromecastSession extends _$ChromecastSession {
       if (state.isConnected && state.error == null) {
         state = state.copyWith(
           phase: CastPlaybackPhase.error,
-          error: CastErrorKind.unsupportedMedia,
+          error: CastErrorKind.playbackFailed,
+          errorDetails: _formatCastException(e),
           clearPendingSeekPosition: true,
         );
       }
@@ -592,13 +593,14 @@ class ChromecastSession extends _$ChromecastSession {
             }
         }
 
-      case CastMediaErrorEvent(:final kind):
+      case CastMediaErrorEvent(:final kind, :final reason):
         _stopPolling();
         _pendingSeekTimer?.cancel();
         _pendingSeekTimer = null;
         state = state.copyWith(
           phase: CastPlaybackPhase.error,
           error: kind,
+          errorDetails: reason,
           clearPendingSeekPosition: true,
         );
 
@@ -731,6 +733,15 @@ class ChromecastSession extends _$ChromecastSession {
     if (client != null && !client.isClosed) {
       await client.disconnect(stopApp: stopApp);
     }
+  }
+
+  String _formatCastException(Object error) {
+    var text = error.toString().trim();
+    const prefix = 'Bad state: ';
+    if (text.startsWith(prefix)) {
+      text = text.substring(prefix.length).trim();
+    }
+    return text;
   }
 
   Duration _normalizeStartPosition(Duration position, int recordingDurationSec) {

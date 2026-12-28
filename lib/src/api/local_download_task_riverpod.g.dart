@@ -43,7 +43,7 @@ final class LocalDTNotifierProvider
   }
 }
 
-String _$localDTNotifierHash() => r'ffeeb40eb08ca65e06c1167391b918f5ce90b0ed';
+String _$localDTNotifierHash() => r'9800e573cfd0642379c5273e1313b439372f1cbb';
 
 abstract class _$LocalDTNotifier
     extends $Notifier<Map<String, LocalDownloadTask>> {

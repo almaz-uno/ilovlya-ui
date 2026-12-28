@@ -11,6 +11,7 @@ import '../utils/logger_provider.dart';
 import 'directories_riverpod.dart';
 import 'local_download_task_riverpod.dart';
 import 'media_list_riverpod.dart';
+import 'media_sync_store.dart';
 import 'recording_riverpod.dart';
 import 'tags_riverpod.dart';
 
@@ -58,6 +59,9 @@ class LocalMediaHousekeeper extends _$LocalMediaHousekeeper {
     sp.media().deleteSync(recursive: true);
     sp.media().createSync(recursive: true);
     tasks.forgetEnded();
+    if (container.exists(rawMediaListProvider)) {
+      await container.read(rawMediaListProvider.notifier).refreshLocalFileFlags();
+    }
     final newState = await _evaluate(sp);
     if (ref.mounted) state = AsyncValue.data(newState);
     return Future.value((number, size));
@@ -75,6 +79,9 @@ class LocalMediaHousekeeper extends _$LocalMediaHousekeeper {
     } finally {
       try {
         final sp = await placesFuture;
+        if (container.exists(rawMediaListProvider)) {
+          await container.read(rawMediaListProvider.notifier).refreshLocalFileFlags();
+        }
         final newState = await _evaluate(sp);
         if (ref.mounted) state = AsyncValue.data(newState);
       } on Object catch (err, st) {
@@ -162,10 +169,14 @@ class LocalDataNotifier extends _$LocalDataNotifier {
     sp.recordings().createSync(recursive: true);
     sp.thumbnails().createSync(recursive: true);
     sp.downloads().createSync(recursive: true);
+    await container.read(mediaSyncStoreProvider).clear();
+    if (container.exists(rawMediaListProvider)) {
+      container.read(rawMediaListProvider.notifier).resetForCleanMetadata();
+    }
     container.invalidate(localDataProvider);
     container.invalidate(tagsProvider);
     // Not awaited: a failed pull must not fail the cleanup that has already been done.
-    mediaList.refreshFromServer().catchError((Object e) {
+    mediaList.refreshFromServer(force: true).catchError((Object e) {
       AppLoggers.media.w('Media list refresh after metadata cleanup failed: $e');
     });
     return Future.value(number);
