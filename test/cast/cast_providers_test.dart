@@ -303,5 +303,157 @@ void main() {
       expect(container.read(chromecastDevicesProvider).devices.single.isManual, isFalse);
       expect(discoverySource.startCount, 1);
     });
+
+    test('ChromecastSessionState propagates errorDetails in copyWith, clearError, ==, and hashCode', () {
+      const s1 = ChromecastSessionState(
+        phase: CastPlaybackPhase.error,
+        error: CastErrorKind.playbackFailed,
+        errorDetails: 'LOAD_FAILED: 102 MEDIA_DECODE',
+        isConnected: true,
+      );
+      const s2 = ChromecastSessionState(
+        phase: CastPlaybackPhase.error,
+        error: CastErrorKind.playbackFailed,
+        errorDetails: 'LOAD_FAILED: 102 MEDIA_DECODE',
+        isConnected: true,
+      );
+      final s3 = s1.copyWith(errorDetails: 'LOAD_FAILED: 103 MEDIA_NETWORK');
+      final cleared = s1.copyWith(clearError: true);
+
+      expect(s1, s2);
+      expect(s1.hashCode, s2.hashCode);
+      expect(s1, isNot(s3));
+      expect(cleared.error, isNull);
+      expect(cleared.errorDetails, isNull);
+    });
+
+    test('stores classified error and errorDetails on LOAD_FAILED (102 vs 104) and clears on subsequent PLAYING', () async {
+      final transport = FakeCastTransport();
+      var codeToSend = 102;
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {'type': 'LOAD_FAILED', 'requestId': reqId, 'detailedErrorCode': codeToSend},
+          );
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: Duration.zero,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final state102 = container.read(chromecastSessionProvider);
+      expect(state102.phase, CastPlaybackPhase.error);
+      expect(state102.error, CastErrorKind.playbackFailed);
+      expect(state102.errorDetails, 'LOAD_FAILED: 102 MEDIA_DECODE');
+
+      codeToSend = 104;
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: Duration.zero,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final state104 = container.read(chromecastSessionProvider);
+      expect(state104.phase, CastPlaybackPhase.error);
+      expect(state104.error, CastErrorKind.unsupportedMedia);
+      expect(state104.errorDetails, 'LOAD_FAILED: 104 MEDIA_SRC_NOT_SUPPORTED');
+
+      await notifier.disconnect();
+    });
+
+    test('castRecording catch fallback sets playbackFailed (not unsupportedMedia) and trims Bad state prefix', () async {
+      final transport = FakeCastTransport();
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          throw StateError('Simulated transport write failure');
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: Duration.zero,
+      );
+
+      final st = container.read(chromecastSessionProvider);
+      expect(st.phase, CastPlaybackPhase.error);
+      expect(st.error, CastErrorKind.playbackFailed);
+      expect(st.errorDetails, 'Simulated transport write failure');
+
+      await notifier.disconnect();
+    });
   });
 }

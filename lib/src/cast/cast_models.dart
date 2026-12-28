@@ -459,6 +459,7 @@ class ChromecastSessionState {
     this.duration = Duration.zero,
     this.volume,
     this.error,
+    this.errorDetails,
     this.isConnected = false,
     this.terminalNotice,
     this.terminalNoticeSeq = 0,
@@ -474,6 +475,7 @@ class ChromecastSessionState {
   final Duration duration;
   final CastVolume? volume;
   final CastErrorKind? error;
+  final String? errorDetails;
   final bool isConnected;
   final CastErrorKind? terminalNotice;
   final int terminalNoticeSeq;
@@ -528,7 +530,9 @@ class ChromecastSessionState {
     CastVolume? volume,
     bool clearVolume = false,
     CastErrorKind? error,
+    String? errorDetails,
     bool clearError = false,
+    bool clearErrorDetails = false,
     bool? isConnected,
     CastErrorKind? terminalNotice,
     bool clearTerminalNotice = false,
@@ -545,9 +549,47 @@ class ChromecastSessionState {
       duration: duration ?? this.duration,
       volume: clearVolume ? null : (volume ?? this.volume),
       error: clearError ? null : (error ?? this.error),
+      errorDetails: (clearError || clearErrorDetails) ? null : (errorDetails ?? this.errorDetails),
       isConnected: isConnected ?? this.isConnected,
       terminalNotice: clearTerminalNotice ? null : (terminalNotice ?? this.terminalNotice),
       terminalNoticeSeq: terminalNoticeSeq ?? this.terminalNoticeSeq,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChromecastSessionState &&
+          device == other.device &&
+          recordingId == other.recordingId &&
+          downloadId == other.downloadId &&
+          phase == other.phase &&
+          position == other.position &&
+          reportedAt == other.reportedAt &&
+          pendingSeekPosition == other.pendingSeekPosition &&
+          duration == other.duration &&
+          volume == other.volume &&
+          error == other.error &&
+          errorDetails == other.errorDetails &&
+          isConnected == other.isConnected &&
+          terminalNotice == other.terminalNotice &&
+          terminalNoticeSeq == other.terminalNoticeSeq;
+
+  @override
+  int get hashCode => Object.hash(
+        device,
+        recordingId,
+        downloadId,
+        phase,
+        position,
+        reportedAt,
+        pendingSeekPosition,
+        duration,
+        volume,
+        error,
+        errorDetails,
+        isConnected,
+        terminalNotice,
+        terminalNoticeSeq,
+      );
 }

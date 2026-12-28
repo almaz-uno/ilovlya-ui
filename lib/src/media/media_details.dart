@@ -785,8 +785,8 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     }
   }
 
-  String _chromecastErrorText(AppLocalizations l10n, CastErrorKind error) {
-    return switch (error) {
+  String _chromecastErrorText(AppLocalizations l10n, CastErrorKind error, {String? details}) {
+    final base = switch (error) {
       CastErrorKind.connectionFailed => l10n.castErrorConnectionFailed,
       CastErrorKind.launchFailed => l10n.castErrorLaunchFailed,
       CastErrorKind.unsupportedMedia => l10n.castErrorUnsupportedMedia,
@@ -794,6 +794,11 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
       CastErrorKind.connectionLost => l10n.castErrorConnectionLost,
       CastErrorKind.takenOver => l10n.castErrorTakenOver,
     };
+    final trimmed = details?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) {
+      return '$base ($trimmed)';
+    }
+    return base;
   }
 
   String _chromecastStatusText(AppLocalizations l10n, ChromecastSessionState cc) {
@@ -825,7 +830,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
               Text(_chromecastStatusText(l10n, cc), style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
-          if (error != null) Text(_chromecastErrorText(l10n, error), style: errorStyle),
+          if (error != null) Text(_chromecastErrorText(l10n, error, details: cc.errorDetails), style: errorStyle),
           if (cc.volume != null && cc.volume!.isAdjustable)
             _ChromecastVolumeBar(
               volume: cc.volume!,
