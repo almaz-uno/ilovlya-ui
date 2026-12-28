@@ -47,6 +47,7 @@ RecordingInfo _$RecordingInfoFromJson(Map<String, dynamic> json) =>
               ?.map((e) => TagRef.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
+      progressTag: json['progress_tag'] as String?,
     );
 
 Map<String, dynamic> _$RecordingInfoToJson(RecordingInfo instance) =>
@@ -70,4 +71,5 @@ Map<String, dynamic> _$RecordingInfoToJson(RecordingInfo instance) =>
       'files': instance.files,
       'downloads': instance.downloads,
       'tags': instance.tags.map((e) => e.toJson()).toList(),
+      'progress_tag': instance.progressTag,
     };

@@ -11,6 +11,7 @@ import 'package:ilovlya/src/api/directories_riverpod.dart';
 import 'package:ilovlya/src/api/downloads_riverpod.dart';
 import 'package:ilovlya/src/api/local_download_task_riverpod.dart';
 import 'package:ilovlya/src/api/media_list_riverpod.dart';
+import 'package:ilovlya/src/api/progress_journal_riverpod.dart';
 import 'package:ilovlya/src/api/recording_mutation_riverpod.dart';
 import 'package:ilovlya/src/api/recording_riverpod.dart';
 import 'package:ilovlya/src/api/tags_riverpod.dart';
@@ -121,6 +122,11 @@ class _TagsSpy extends TagsNotifier {
 void main() {
   setUp(() {
     mediaDetailsPlayerPlaying = () => false;
+    isProgressJournalWebPlatform = () => false;
+  });
+
+  tearDown(() {
+    isProgressJournalWebPlatform = () => false;
   });
 
   testWidgets('_buildTags sits between _buildHeader and _buildPreview outside header InkWell, validates client-side, and disables controls while mutating (AC-10)', (tester) async {
@@ -263,14 +269,21 @@ void main() {
     detachCompleter.complete();
     await tester.pump();
 
-    // Explicit _toggleSeen refresh passes force: true (shouldCommit == null) and still runs inside runRecordingMutation!
+    // On native builds, _toggleSeen updates locally + queues in journal without
+    // awaiting a blocking force refresh (so offline toggles complete in < 300 ms).
     await tester.tap(find.byTooltip('Mark this recording as seen'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(forceRefreshCount, 0);
+
+    // Explicit Refresh button still runs force: true (shouldCommit == null).
+    await tester.tap(find.byIcon(Icons.refresh));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(forceRefreshCount, 1);
   });
 
-  testWidgets('explicit Refresh button in MediaDetailsView refreshes tagsProvider to recover from offline state', (tester) async {
+  testWidgets('offline MediaDetailsView keeps tag editing enabled on native with sync hint, disables on Web, and Refresh recovers tagsProvider', (tester) async {
     final rec = RecordingInfo(
       id: 'rec-offline',
       title: 'Offline Recovery Clip',
@@ -310,8 +323,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
 
-    // Offline disables tag controls initially.
-    expect(tester.widget<ActionChip>(find.widgetWithText(ActionChip, '+ Tag')).onPressed, isNull);
+    // On native builds, offline keeps tag controls enabled and shows the sync hint.
+    expect(tester.widget<ActionChip>(find.widgetWithText(ActionChip, '+ Tag')).onPressed, isNotNull);
+    expect(find.text('Offline — tag edits will sync when connected'), findsOneWidget);
     expect(tagCatalogRefreshes, 0);
 
     // Explicit Refresh button triggers tagsProvider.refreshFromServer().
@@ -319,6 +333,38 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(tagCatalogRefreshes, 1);
+
+    // On Web builds, offline keeps tag controls disabled with tagsOfflineNotice.
+    isProgressJournalWebPlatform = () => true;
+    await tester.pumpWidget(
+      ProviderScope(
+        retry: disableProviderRetry,
+        overrides: [
+          settingsProvider.overrideWith(() => _Settings()),
+          localDTProvider.overrideWith(_LocalDT.new),
+          thumbnailDataProvider(rec.thumbnailUrl).overrideWith(_Thumb.new),
+          recordingProvider(rec.id).overrideWith(() => _RecordingSpy(rec)),
+          downloadsProvider(rec.id).overrideWith(_TestDownloads.new),
+          tagsProvider.overrideWith(
+            () => _TagsSpy(
+              const TagsState(
+                supported: true,
+                isOffline: true,
+                tags: [Tag(id: 't1', name: 'News', recordingCount: 1)],
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaDetailsView(id: rec.id),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.widget<ActionChip>(find.widgetWithText(ActionChip, '+ Tag')).onPressed, isNull);
+    expect(find.text('Offline — tag editing requires server connection'), findsOneWidget);
   });
 
   test('RecordingNotifier.refreshFromServer discards stale periodic response when shouldCommit returns false (AC-10)', () async {

@@ -2287,6 +2287,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Chromecast volume'**
   String get castVolumeSlider;
+
+  /// Subtle hint shown on native builds when editing tags offline
+  ///
+  /// In en, this message translates to:
+  /// **'Offline — tag edits will sync when connected'**
+  String get tagsOfflineSyncHint;
+
+  /// Confirmation message for deleting all metadata when unsent offline progress or tag changes remain
+  ///
+  /// In en, this message translates to:
+  /// **'This will delete ALL metadata for {count, plural, one{{count} recording} other{{count} recordings}},\ndownloaded media files will be retained.\nWarning: {unsentCount, plural, one{{unsentCount} recording has} other{{unsentCount} recordings have}} unsent progress or tag changes. They will be kept in the offline queue and synced when the server is reachable.'**
+  String deleteAllMetadataUnsentWarning(int count, int unsentCount);
+
+  /// Action button in player to jump to a newer position reported by the server
+  ///
+  /// In en, this message translates to:
+  /// **'Re-read position ({position})'**
+  String rereadPositionButton(String position);
+
+  /// Non-blocking banner message in player when the server refused a stale local position
+  ///
+  /// In en, this message translates to:
+  /// **'Server has a newer position: {position}'**
+  String refusedPositionBannerMessage(String position);
+
+  /// Tooltip or label to dismiss a non-blocking banner
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get dismiss;
 }
 
 class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {

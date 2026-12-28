@@ -21,6 +21,7 @@ import '../api/api_riverpod.dart';
 import '../api/downloads_riverpod.dart';
 import '../api/local_download_task_riverpod.dart';
 import '../api/directories_riverpod.dart';
+import '../api/progress_journal_riverpod.dart';
 import '../api/recording_riverpod.dart';
 import '../api/recording_mutation_riverpod.dart';
 import '../api/tags_riverpod.dart';
@@ -232,13 +233,17 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
       });
       await runRecordingMutation(ref, recording.id, RecordingMutation.seen, () async {
         if (recording.seenAt == null) {
-        await ref.read(setSeenProvider(recording.id).future);
-      } else {
-        await ref.read(unsetSeenProvider(recording.id).future);
-      }
-      if (!mounted) return;
-      await _pullRefresh(force: true);
-    });
+          await ref.read(setSeenProvider(recording.id).future);
+        } else {
+          await ref.read(unsetSeenProvider(recording.id).future);
+        }
+        if (!mounted) return;
+        // On native builds, local state is already updated and queued in the journal;
+        // skipping the blocking server refresh keeps toggles under 300 ms even offline.
+        if (isProgressJournalWebPlatform()) {
+          await _pullRefresh(force: true);
+        }
+      });
     } finally {
       if (mounted) setState(() => settingSeen = false);
     }
@@ -252,13 +257,15 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
       });
       await runRecordingMutation(ref, recording.id, RecordingMutation.hidden, () async {
         if (recording.hiddenAt == null) {
-        await ref.read(setHiddenProvider(recording.id).future);
-      } else {
-        await ref.read(unsetHiddenProvider(recording.id).future);
-      }
-      if (!mounted) return;
-      await _pullRefresh(force: true);
-    });
+          await ref.read(setHiddenProvider(recording.id).future);
+        } else {
+          await ref.read(unsetHiddenProvider(recording.id).future);
+        }
+        if (!mounted) return;
+        if (isProgressJournalWebPlatform()) {
+          await _pullRefresh(force: true);
+        }
+      });
     } finally {
       if (mounted) setState(() => settingHidden = false);
     }
@@ -416,18 +423,24 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
 
   void _sendPosition(String recordingId, Duration position, bool autoFinished) {
     if (!mounted) return;
-    if (ref.watch(settingsProvider.select((s) => s.value?.autoViewed)) == false) {
+    if (ref.read(settingsProvider.select((s) => s.value?.autoViewed)) == false) {
       autoFinished = false;
     }
-    ref.read(putPositionProvider(recordingId, position, autoFinished));
+    unawaited(
+      ref.read(putPositionProvider(recordingId, position, autoFinished).future).catchError((Object e) {
+        AppLoggers.player.w('Failed to send position for $recordingId', error: e);
+      }),
+    );
   }
 
-  /// Sets playback position in mpv player and updates server
+  /// Sets playback position in mpv player and records/sends it via putPositionProvider
+  /// (which updates local cache + progress journal on native, or sends HTTP on Web).
   void _seekToPosition(Duration position) {
-    ref.read(recordingProvider(widget.id).notifier).putPosition(position, false);
-    scheduleMicrotask(() {
-      ref.read(putPositionProvider(widget.id, position, false));
-    });
+    unawaited(
+      ref.read(putPositionProvider(widget.id, position, false).future).catchError((Object e) {
+        AppLoggers.player.w('Failed to update position for ${widget.id}', error: e);
+      }),
+    );
     setMpvPlaybackPosition(_mpvSocketPath, position.inSeconds.toDouble(), () {
       _sendPosition(widget.id, position, false);
     });
@@ -1376,7 +1389,10 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
     final isMutating = ref.watch(
       recordingMutationProvider.select((m) => m[recording.id]?.isNotEmpty ?? false),
     );
-    final canEdit = tagsState.supported && !tagsState.isOffline && !isMutating;
+    final isWeb = isProgressJournalWebPlatform();
+    // On native builds, tag edits queue locally in ProgressJournalNotifier and
+    // stay enabled while offline; on Web, tag editing remains online-only.
+    final canEdit = tagsState.supported && (!isWeb || !tagsState.isOffline) && !isMutating;
 
     return Padding(
       key: const ValueKey('media_details_tags_section'),
@@ -1417,7 +1433,7 @@ class _MediaDetailsViewState extends ConsumerState<MediaDetailsView> {
             Padding(
               padding: const EdgeInsets.only(top: 4.0),
               child: Text(
-                l10n.tagsOfflineNotice,
+                isWeb ? l10n.tagsOfflineNotice : l10n.tagsOfflineSyncHint,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),

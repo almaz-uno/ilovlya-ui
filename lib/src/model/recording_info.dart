@@ -33,6 +33,8 @@ class RecordingInfo {
   List<String> downloads;
   @JsonKey(defaultValue: <TagRef>[])
   List<TagRef> tags;
+  @JsonKey(name: 'progress_tag')
+  String? progressTag;
 
   RecordingInfo({
     this.id = "",
@@ -55,6 +57,7 @@ class RecordingInfo {
     this.hasLocalFile = false,
     this.downloads = const [],
     this.tags = const [],
+    this.progressTag,
   });
 
   RecordingInfo copyWith({
@@ -78,6 +81,7 @@ class RecordingInfo {
     bool? hasLocalFile,
     List<String>? downloads,
     List<TagRef>? tags,
+    Object? progressTag = _sentinel,
   }) =>
       RecordingInfo(
         id: id ?? this.id,
@@ -100,6 +104,7 @@ class RecordingInfo {
         hasLocalFile: hasLocalFile ?? this.hasLocalFile,
         downloads: downloads ?? this.downloads,
         tags: tags ?? this.tags,
+        progressTag: identical(progressTag, _sentinel) ? this.progressTag : progressTag as String?,
       );
 
   factory RecordingInfo.fromJson(Map<String, dynamic> json) => _$RecordingInfoFromJson(json);

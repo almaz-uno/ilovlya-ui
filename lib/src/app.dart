@@ -9,6 +9,7 @@ import 'package:ilovlya/src/settings/settings_provider.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'api/api.dart';
+import 'api/progress_journal_riverpod.dart';
 import 'media/media_add.dart';
 import 'media/media_details.dart';
 import 'media/media_list.dart';
@@ -56,6 +57,9 @@ class MyApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
+    if (!isProgressJournalWebPlatform()) {
+      ref.watch(progressJournalProvider.select((s) => s.loaded));
+    }
 
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
       statusBarColor: Theme.of(context).colorScheme.surface,

@@ -20,6 +20,7 @@ import 'exceptions.dart';
 import 'local_json.dart';
 import 'media_sync_api.dart';
 import 'media_sync_store.dart';
+import 'progress_journal_riverpod.dart';
 import 'recording_riverpod.dart';
 import 'tags_riverpod.dart';
 
@@ -208,6 +209,16 @@ class MediaListFilterNotifier extends _$MediaListFilterNotifier {
     if (tagIds.isEmpty || state.selectedTagIds.isEmpty) return;
     final next = state.selectedTagIds.difference(tagIds);
     if (next.length == state.selectedTagIds.length) return;
+    state = state.copyWith(selectedTagIds: next);
+  }
+
+  /// Replaces a reconciled temporary `local:` tag ID with its real server ID in
+  /// [MediaListFilter.selectedTagIds] so an active tag filter stays intact.
+  void replaceTagId(String oldTagId, String newTagId) {
+    if (oldTagId == newTagId || !state.selectedTagIds.contains(oldTagId)) return;
+    final next = {...state.selectedTagIds}
+      ..remove(oldTagId)
+      ..add(newTagId);
     state = state.copyWith(selectedTagIds: next);
   }
 
@@ -404,8 +415,11 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     try {
       final sp = await ref.watch(storePlacesProvider.future);
       if (!ref.mounted) return const [];
+      final journal = ref.read(progressJournalProvider.notifier);
+      await journal.ensureLoaded();
+      if (!ref.mounted) return const [];
       final recordings = _readAllFromDisk(sp);
-      _recordingsById = {for (final r in recordings) r.id: r};
+      _recordingsById = {for (final r in recordings) r.id: journal.merge(r)};
       return _recordingsById.values.toList();
     } catch (e, s) {
       AppLoggers.media.e('Failed to load recordings from disk', error: e, stackTrace: s);
@@ -712,6 +726,9 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       final scopeKey = computeMediaSyncScopeKey(settings.serverUrl, settings.token);
       final store = container.read(mediaSyncStoreProvider);
       final sp = isMediaListWebPlatform() ? null : await container.read(storePlacesProvider.future);
+      if (!isMediaListWebPlatform()) {
+        await container.read(progressJournalProvider.notifier).ensureLoaded();
+      }
 
       final storedAny = await store.loadAny();
       final scopeChanged = (_activeScopeKey != null && _activeScopeKey != scopeKey) ||
@@ -761,6 +778,12 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
             isTagsEpochFresh: isTagsEpochFresh,
           );
         }
+      }
+
+      // Notify progress journal that the server answered successfully so any
+      // backoff resets and queued offline edits flush immediately.
+      if (!isMediaListWebPlatform()) {
+        container.read(progressJournalProvider.notifier).notifyServerReachable();
       }
 
       // Refresh tag catalog after recordings succeed (so a 401/offline on
@@ -888,11 +911,13 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     required bool Function() isTagsEpochFresh,
   }) async {
     final mediaNames = (sp != null && recordings.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    final journal = !isMediaListWebPlatform() ? ref.container.read(progressJournalProvider.notifier) : null;
     for (final rec in recordings) {
       if (!isTagsEpochFresh()) return;
       seenIds.add(rec.id);
       final existing = _recordingsById[rec.id];
-      final merged = _mergePreservedFormats(rec, existing);
+      final withFormats = _mergePreservedFormats(rec, existing);
+      final merged = journal != null ? journal.merge(withFormats) : withFormats;
       if (sp != null) {
         merged.hasLocalFile = merged.files.any(mediaNames.contains);
       }
@@ -995,12 +1020,14 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     }
 
     final mediaNames = (sp != null && deltaById.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    final journal = !isMediaListWebPlatform() ? ref.container.read(progressJournalProvider.notifier) : null;
     var anyStateChanged = false;
 
     for (final rec in deltaById.values) {
       if (!isTagsEpochFresh()) return;
       final existing = _recordingsById[rec.id];
-      final merged = _mergePreservedFormats(rec, existing);
+      final withFormats = _mergePreservedFormats(rec, existing);
+      final merged = journal != null ? journal.merge(withFormats) : withFormats;
       if (sp != null) {
         merged.hasLocalFile = merged.files.any(mediaNames.contains);
       }
@@ -1097,12 +1124,14 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     }
 
     final mediaNames = (sp != null && recordings.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    final journal = !isMediaListWebPlatform() ? container.read(progressJournalProvider.notifier) : null;
     var anyChanged = false;
 
     for (final rec in recordings) {
       if (!isTagsEpochFresh()) return;
       final existing = _recordingsById[rec.id];
-      final merged = _mergePreservedFormats(rec, existing);
+      final withFormats = _mergePreservedFormats(rec, existing);
+      final merged = journal != null ? journal.merge(withFormats) : withFormats;
       if (sp != null) {
         merged.hasLocalFile = merged.files.any(mediaNames.contains);
       }
@@ -1335,6 +1364,95 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
           container
               .read(recordingProvider(recId).notifier)
               .applyLocalRecording(current.copyWith(tags: current.tags.where((t) => !tagIds.contains(t.id)).toList()));
+        }
+      }
+    }
+  }
+
+  /// Replaces synthetic `local:<lower_name>` tag refs with their reconciled server
+  /// [TagRef]s across in-memory [_recordingsById], disk recording JSON files, and
+  /// open [recordingProvider] instances, deduplicating by ID and lowercase name.
+  Future<void> reconcileOfflineTagsInRecordings(Map<String, Tag> resolvedByLocalId) async {
+    if (resolvedByLocalId.isEmpty) return;
+    final container = ref.container;
+    final affectedIds = <String>{};
+
+    List<TagRef>? replaceTags(List<TagRef> currentTags) {
+      var changed = false;
+      final byLower = <String, TagRef>{};
+      for (final t in currentTags) {
+        final replacement = resolvedByLocalId[t.id];
+        final effective = replacement != null ? replacement.toRef() : t;
+        if (replacement != null) changed = true;
+        final lower = effective.name.toLowerCase();
+        final existing = byLower[lower];
+        if (existing == null || (existing.id.startsWith('local:') && !effective.id.startsWith('local:'))) {
+          if (existing != null) changed = true;
+          byLower[lower] = effective;
+        }
+      }
+      if (!changed) return null;
+      final sorted = byLower.values.toList()..sort((a, b) => TagNameValidator.compareNames(a.name, b.name));
+      return sorted;
+    }
+
+    void applyInMemory() {
+      if (!ref.mounted || !state.hasValue) return;
+      var anyChanged = false;
+      for (final entry in _recordingsById.entries.toList()) {
+        final r = entry.value;
+        final nextTags = replaceTags(r.tags);
+        if (nextTags != null) {
+          anyChanged = true;
+          affectedIds.add(r.id);
+          _recordingsById[r.id] = r.copyWith(tags: nextTags);
+        }
+      }
+      if (anyChanged) {
+        state = AsyncValue.data(_recordingsById.values.toList());
+      }
+    }
+
+    applyInMemory();
+
+    if (!isMediaListWebPlatform()) {
+      final sp = await container.read(storePlacesProvider.future);
+      if (sp.dataDir.isNotEmpty) {
+        final recordingsDir = sp.recordings();
+        if (recordingsDir.existsSync()) {
+          for (final entity in recordingsDir.listSync()) {
+            if (entity is! File) continue;
+            try {
+              final raw = jsonDecode(entity.readAsStringSync()) as Map<String, dynamic>;
+              final rec = RecordingInfo.fromJson(raw);
+              if (replaceTags(rec.tags) == null) continue;
+              affectedIds.add(rec.id);
+              await updateLocalJson(entity, (json) {
+                final latest = RecordingInfo.fromJson(json);
+                final nextTags = replaceTags(latest.tags);
+                if (nextTags != null) {
+                  latest.tags = nextTags;
+                }
+                return latest.toJson();
+              }, flush: false);
+            } catch (_) {
+              // Skip unreadable cache entries.
+            }
+          }
+        }
+      }
+    }
+
+    applyInMemory();
+
+    for (final recId in affectedIds) {
+      if (container.exists(recordingProvider(recId))) {
+        final current = container.read(recordingProvider(recId)).value;
+        if (current != null) {
+          final nextTags = replaceTags(current.tags);
+          if (nextTags != null) {
+            container.read(recordingProvider(recId).notifier).applyLocalRecording(current.copyWith(tags: nextTags));
+          }
         }
       }
     }
