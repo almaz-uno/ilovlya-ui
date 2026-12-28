@@ -9,6 +9,12 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.19.0] - 2026-12-29
+
+.Added
+- Offline progress, flags, and tag writeback (`003-offline-progress-writeback`): playback position, watched/hidden flags, tag attach/detach, and offline tag creation are recorded in a tenant-scoped persistent `progress_journal.json` and flushed in batches via `PUT /api/recordings/progress` once connectivity returns, with exponential backoff, legacy-server `404` fallback, `008` incremental sync overlay, and reconciliation of locally created tags (#41, #252, ilovlya#118)
+- Non-blocking "Re-read position" banner in the MediaKit player when the server refuses a stale offline playback position, plus pending offline changes status and manual "Sync now" trigger in Settings (#41, #252)
+
 == [3.18.2] - 2026-12-28
 
 .Fixed
