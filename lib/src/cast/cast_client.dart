@@ -303,6 +303,7 @@ class CastClient {
     String? subtitle,
     String? thumbnailUrl,
     double currentTime = 0,
+    bool autoplay = true,
     Duration timeout = const Duration(seconds: 15),
   }) async {
     _ensureOpen();
@@ -335,7 +336,7 @@ class CastClient {
       await _sendJson(tid, castNamespaceMedia, {
         'type': 'LOAD',
         'requestId': reqId,
-        'autoplay': true,
+        'autoplay': autoplay,
         'currentTime': currentTime < 0 ? 0 : currentTime,
         'media': {
           'contentId': contentUrl,

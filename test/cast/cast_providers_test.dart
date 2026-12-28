@@ -1000,5 +1000,329 @@ void main() {
       expect(container.read(chromecastSessionProvider).isConnected, isFalse);
       expect(container.read(chromecastSessionProvider).terminalNotice, CastErrorKind.connectionLost);
     });
+
+    test('allows seek during BUFFERING and recovers a stalled SEEK via LOAD(currentTime) without LAUNCH', () async {
+      final transport = FakeCastTransport();
+      final loadMessages = <Map<String, dynamic>>[];
+      final seekTargets = <double>[];
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          loadMessages.add(json);
+          final startTime = (json['currentTime'] as num).toDouble();
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {
+                  'mediaSessionId': loadMessages.length == 1 ? 11 : 12,
+                  'playerState': 'PLAYING',
+                  'currentTime': startTime,
+                  'media': {'contentId': download.url, 'duration': 600.0},
+                },
+              ],
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'SEEK') {
+          final target = (json['currentTime'] as num).toDouble();
+          seekTargets.add(target);
+          // Simulate CrKey/1.56 fMP4 backward-seek deadlock: receiver stays stuck in BUFFERING.
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {'mediaSessionId': 11, 'playerState': 'BUFFERING', 'currentTime': target},
+              ],
+            },
+          );
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castSeekStallTimeoutProvider.overrideWithValue(const Duration(milliseconds: 50)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 200),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(chromecastSessionProvider).isPlaying, isTrue);
+
+      // First backward seek puts receiver into BUFFERING.
+      await notifier.seek(const Duration(seconds: 140));
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(chromecastSessionProvider).phase, CastPlaybackPhase.buffering);
+
+      // Second consecutive seek while already in BUFFERING must NOT be ignored!
+      await notifier.seek(const Duration(seconds: 113));
+      await Future<void>.delayed(Duration.zero);
+      expect(seekTargets, [140.0, 113.0]);
+
+      // Wait for seek-stall watchdog -> transparently reloads via LOAD(currentTime: 113, autoplay: true).
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      final recovered = container.read(chromecastSessionProvider);
+      expect(loadMessages.length, 2);
+      expect(loadMessages[1]['currentTime'], 113.0);
+      expect(loadMessages[1]['autoplay'], isTrue);
+      expect(transport.sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+      expect(recovered.phase, CastPlaybackPhase.playing);
+      expect(recovered.isPlaying, isTrue);
+      expect(recovered.position, const Duration(seconds: 113));
+
+      await notifier.disconnect();
+    });
+
+    test('normal SEEK that reaches PLAYING cancels seek-stall watchdog without extra LOAD', () async {
+      final transport = FakeCastTransport();
+      var loadCount = 0;
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          loadCount++;
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {
+                  'mediaSessionId': 11,
+                  'playerState': 'PLAYING',
+                  'currentTime': 200.0,
+                  'media': {'contentId': download.url, 'duration': 600.0},
+                },
+              ],
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'SEEK') {
+          final target = (json['currentTime'] as num).toDouble();
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {'mediaSessionId': 11, 'playerState': 'BUFFERING', 'currentTime': target},
+              ],
+            },
+          );
+          // Receiver recovers normally into PLAYING before timeout.
+          Future<void>.delayed(const Duration(milliseconds: 15), () {
+            transport.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': 0,
+                'status': [
+                  {'mediaSessionId': 11, 'playerState': 'PLAYING', 'currentTime': target},
+                ],
+              },
+            );
+          });
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castSeekStallTimeoutProvider.overrideWithValue(const Duration(milliseconds: 60)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 200),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.seek(const Duration(seconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(loadCount, 1);
+      expect(container.read(chromecastSessionProvider).isPlaying, isTrue);
+      expect(container.read(chromecastSessionProvider).position, const Duration(seconds: 120));
+
+      await notifier.disconnect();
+    });
+
+    test('stalled SEEK initiated while PAUSED reloads with autoplay: false', () async {
+      final transport = FakeCastTransport();
+      final loadMessages = <Map<String, dynamic>>[];
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          loadMessages.add(json);
+          final autoplay = json['autoplay'] as bool;
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {
+                  'mediaSessionId': loadMessages.length + 10,
+                  'playerState': autoplay ? 'PLAYING' : 'PAUSED',
+                  'currentTime': (json['currentTime'] as num).toDouble(),
+                  'media': {'contentId': download.url, 'duration': 600.0},
+                },
+              ],
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'SEEK') {
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {'mediaSessionId': 11, 'playerState': 'BUFFERING', 'currentTime': (json['currentTime'] as num).toDouble()},
+              ],
+            },
+          );
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castSeekStallTimeoutProvider.overrideWithValue(const Duration(milliseconds: 40)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 200),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // Pause receiver first.
+      transport.receiveJson(
+        sourceId: 't1',
+        destinationId: 'sender',
+        namespace: castNamespaceMedia,
+        payload: {
+          'type': 'MEDIA_STATUS',
+          'status': [
+            {'mediaSessionId': 11, 'playerState': 'PAUSED', 'currentTime': 200.0},
+          ],
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(chromecastSessionProvider).isPaused, isTrue);
+
+      await notifier.seek(const Duration(seconds: 80));
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      expect(loadMessages.length, 2);
+      expect(loadMessages[1]['currentTime'], 80.0);
+      expect(loadMessages[1]['autoplay'], isFalse);
+      expect(container.read(chromecastSessionProvider).isPaused, isTrue);
+
+      await notifier.disconnect();
+    });
   });
 }

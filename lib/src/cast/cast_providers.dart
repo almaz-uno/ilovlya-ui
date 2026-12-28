@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../api/api_riverpod.dart';
@@ -28,6 +29,14 @@ const Duration _foregroundReconnectCooldown = Duration(seconds: 5);
 
 /// How long an optimistic seek override stays active before falling back to reported time.
 const Duration chromecastPendingSeekTimeout = Duration(seconds: 3);
+
+/// How long Chromecast may stay in `BUFFERING` after a `SEEK` before we transparently
+/// reload the active media via `LOAD(currentTime: target)`.
+///
+/// Works around a Chrome 90 / `CrKey/1.56` `FFmpegDemuxer` bug where seeking backwards in
+/// progressive fragmented MP4 (`fMP4`) leaves audio and video tracks on different fragments
+/// and deadlocks in `BUFFERING`.
+const Duration chromecastSeekStallTimeout = Duration(seconds: 10);
 
 /// Merged list of discovered and manually saved Chromecasts for the picker UI.
 class ChromecastDevicesView {
@@ -65,6 +74,9 @@ DateTime Function() castClock(Ref ref) => DateTime.now;
 /// Polling period for `MEDIA_STATUS` while playing (overridable in tests).
 @Riverpod(keepAlive: true)
 Duration castPollInterval(Ref ref) => chromecastStatusPollInterval;
+
+/// Stall timeout before recovering a `SEEK` stuck in `BUFFERING` via `LOAD` (overridable in tests).
+final castSeekStallTimeoutProvider = Provider<Duration>((ref) => chromecastSeekStallTimeout);
 
 /// Managed list of user-entered Chromecast endpoints stored in `SharedPreferences`.
 @riverpod
@@ -162,6 +174,7 @@ class ChromecastSession extends _$ChromecastSession {
   Timer? _pollTimer;
   Timer? _quickStatusTimer;
   Timer? _pendingSeekTimer;
+  Timer? _seekStallTimer;
 
   RecordingInfo? _activeRecording;
   Download? _activeDownload;
@@ -169,6 +182,9 @@ class ChromecastSession extends _$ChromecastSession {
   bool _isBackgrounded = false;
   bool _needsReconnectOnResume = false;
   bool _reconnecting = false;
+  Duration? _pendingSeekStallTarget;
+  bool _seekWasPaused = false;
+  bool _seekStallRecoveryAttempted = false;
   DateTime? _lastForegroundReconnectAt;
   int? _lastWrittenSec;
   String? _lastWrittenRecordingId;
@@ -210,6 +226,7 @@ class ChromecastSession extends _$ChromecastSession {
         _isBackgrounded = true;
         _stopPolling();
         _cancelQuickStatusCheck();
+        _cancelSeekStallTimer();
         _client?.pauseHeartbeat();
         if (state.isConnected) {
           unawaited(_flushCurrentPosition(finished: false));
@@ -264,6 +281,8 @@ class ChromecastSession extends _$ChromecastSession {
     required Duration startPosition,
   }) async {
     final opId = ++_operationSeq;
+    _cancelSeekStallTimer();
+    _seekStallRecoveryAttempted = false;
     _needsReconnectOnResume = false;
     _lastForegroundReconnectAt = null;
     final clock = ref.read(castClockProvider);
@@ -470,7 +489,10 @@ class ChromecastSession extends _$ChromecastSession {
     if (client == null || client.isClosed || !state.isConnected) {
       return;
     }
-    if (state.isBusy || state.phase == CastPlaybackPhase.error) {
+    if (state.phase == CastPlaybackPhase.connecting ||
+        state.phase == CastPlaybackPhase.launching ||
+        state.phase == CastPlaybackPhase.loading ||
+        state.phase == CastPlaybackPhase.error) {
       return;
     }
 
@@ -492,6 +514,11 @@ class ChromecastSession extends _$ChromecastSession {
       return;
     }
 
+    if (state.phase != CastPlaybackPhase.buffering) {
+      _seekWasPaused = state.phase == CastPlaybackPhase.paused;
+    }
+    _seekStallRecoveryAttempted = false;
+
     final clock = ref.read(castClockProvider);
     state = state.copyWith(
       pendingSeekPosition: clamped,
@@ -499,6 +526,7 @@ class ChromecastSession extends _$ChromecastSession {
       reportedAt: clock(),
     );
     _armPendingSeekTimer();
+    _armSeekStallTimer(clamped);
 
     try {
       await client.seek(clamped.inSeconds.toDouble());
@@ -507,6 +535,7 @@ class ChromecastSession extends _$ChromecastSession {
       }
     } catch (e, st) {
       AppLoggers.cast.w('Chromecast SEEK failed', error: e, stackTrace: st);
+      _cancelSeekStallTimer();
       if (ref.mounted) {
         state = state.copyWith(clearPendingSeekPosition: true);
       }
@@ -557,6 +586,7 @@ class ChromecastSession extends _$ChromecastSession {
   Future<Duration?> stopCasting() async {
     _stopPolling();
     _cancelQuickStatusCheck();
+    _cancelSeekStallTimer();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
     _needsReconnectOnResume = false;
@@ -597,6 +627,7 @@ class ChromecastSession extends _$ChromecastSession {
     ++_operationSeq;
     _stopPolling();
     _cancelQuickStatusCheck();
+    _cancelSeekStallTimer();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
     _needsReconnectOnResume = false;
@@ -645,6 +676,8 @@ class ChromecastSession extends _$ChromecastSession {
           case 'PLAYING':
             _hasConfirmedPlayback = true;
             _cancelQuickStatusCheck();
+            _cancelSeekStallTimer();
+            _seekStallRecoveryAttempted = false;
             state = state.copyWith(
               phase: CastPlaybackPhase.playing,
               position: reportedPos,
@@ -662,6 +695,8 @@ class ChromecastSession extends _$ChromecastSession {
             _hasConfirmedPlayback = true;
             _stopPolling();
             _cancelQuickStatusCheck();
+            _cancelSeekStallTimer();
+            _seekStallRecoveryAttempted = false;
             state = state.copyWith(
               phase: CastPlaybackPhase.paused,
               position: reportedPos,
@@ -691,6 +726,7 @@ class ChromecastSession extends _$ChromecastSession {
           default: // IDLE
             _stopPolling();
             _cancelQuickStatusCheck();
+            _cancelSeekStallTimer();
             if (idleReason == 'FINISHED') {
               final finalPos = reportedDur > Duration.zero ? reportedDur : state.interpolatedPosition(clock());
               final autoViewed = ref.read(settingsProvider).value?.autoViewed ?? false;
@@ -717,6 +753,7 @@ class ChromecastSession extends _$ChromecastSession {
       case CastMediaErrorEvent(:final kind, :final reason):
         _stopPolling();
         _cancelQuickStatusCheck();
+        _cancelSeekStallTimer();
         _pendingSeekTimer?.cancel();
         _pendingSeekTimer = null;
         state = state.copyWith(
@@ -729,6 +766,7 @@ class ChromecastSession extends _$ChromecastSession {
       case CastDisconnectedEvent(:final error):
         _stopPolling();
         _cancelQuickStatusCheck();
+        _cancelSeekStallTimer();
         _pendingSeekTimer?.cancel();
         _pendingSeekTimer = null;
         if (error != null) {
@@ -1002,6 +1040,87 @@ class ChromecastSession extends _$ChromecastSession {
     });
   }
 
+  void _armSeekStallTimer(Duration target) {
+    _seekStallTimer?.cancel();
+    _pendingSeekStallTarget = target;
+    final timeout = ref.read(castSeekStallTimeoutProvider);
+    _seekStallTimer = Timer(timeout, () {
+      _seekStallTimer = null;
+      unawaited(_onSeekStallTimeout());
+    });
+  }
+
+  void _cancelSeekStallTimer() {
+    _seekStallTimer?.cancel();
+    _seekStallTimer = null;
+    _pendingSeekStallTarget = null;
+  }
+
+  Future<void> _onSeekStallTimeout() async {
+    if (!ref.mounted || _isBackgrounded || _reconnecting || !state.isConnected) {
+      return;
+    }
+    if (state.phase != CastPlaybackPhase.buffering || _seekStallRecoveryAttempted) {
+      return;
+    }
+    final client = _client;
+    final recording = _activeRecording;
+    final download = _activeDownload;
+    if (client == null || client.isClosed || recording == null || download == null) {
+      return;
+    }
+
+    final target = _pendingSeekStallTarget ?? state.position;
+    _pendingSeekStallTarget = null;
+    _seekStallRecoveryAttempted = true;
+    final opId = ++_operationSeq;
+    final clock = ref.read(castClockProvider);
+
+    AppLoggers.cast.w(
+      'Chromecast stuck in BUFFERING after SEEK to ${target.inSeconds}s for ${recording.id}; reloading via LOAD',
+    );
+
+    state = state.copyWith(
+      phase: CastPlaybackPhase.loading,
+      position: target,
+      reportedAt: clock(),
+      clearPendingSeekPosition: true,
+      clearError: true,
+    );
+
+    try {
+      await client.load(
+        contentUrl: download.url,
+        contentType: mimeTypeForDownload(download),
+        title: recording.title,
+        subtitle: recording.uploader,
+        thumbnailUrl: recording.thumbnailUrl,
+        currentTime: target.inSeconds.toDouble(),
+        autoplay: !_seekWasPaused,
+      );
+      if (ref.mounted &&
+          _operationSeq == opId &&
+          !_isBackgrounded &&
+          (state.phase == CastPlaybackPhase.loading || state.phase == CastPlaybackPhase.buffering)) {
+        _startPolling();
+        _scheduleQuickStatusCheck();
+      }
+    } catch (e, st) {
+      AppLoggers.cast.w('Chromecast seek-stall LOAD recovery failed for ${recording.id}', error: e, stackTrace: st);
+      if (!ref.mounted || _operationSeq != opId) return;
+      _stopPolling();
+      _cancelQuickStatusCheck();
+      if (state.isConnected && state.error == null) {
+        state = state.copyWith(
+          phase: CastPlaybackPhase.error,
+          error: CastErrorKind.playbackFailed,
+          errorDetails: _formatCastException(e),
+          clearPendingSeekPosition: true,
+        );
+      }
+    }
+  }
+
   Future<Duration?> _flushCurrentPosition({required bool finished}) async {
     final recId = state.recordingId;
     if (recId == null || !_hasConfirmedPlayback) {
@@ -1067,6 +1186,7 @@ class ChromecastSession extends _$ChromecastSession {
   Future<void> _disposeClient({required bool stopApp}) async {
     _stopPolling();
     _cancelQuickStatusCheck();
+    _cancelSeekStallTimer();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
     final client = _client;
