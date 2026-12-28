@@ -9,6 +9,17 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.18.0] - 2026-12-28
+
+.Added
+- Incremental media list synchronization and progressive cold start (`008-incremental-media-sync`): `GET /api/recordings/sync` with `ETag` / `If-None-Match` (`304 Not Modified`, 0-byte unchanged polls), keyset-paginated initial backfill (`limit=50` page 1 rendered immediately -> background chunks), and `fs_etag` / `server_file_ids` reconciliation for externally removed server files (#244, #245, ilovlya#115, ilovlya#116)
+- Offline chunked sync of compact `formats[]` and `downloads[]` (`include_details=true`) on native clients: after clearing metadata or on a fresh install, background `limit=100` chunks populate both `recordings/` and `downloads/` caches so downloaded media remains usable offline without opening each card manually (#244, #245, ilovlya#115, ilovlya#116)
+- Chromecast playback error diagnostics: classifies Cast media `detailedErrorCode` (`104`/`906` as unsupported media vs. `102 MEDIA_DECODE`, `103 MEDIA_NETWORK`, `101 MEDIA_ABORTED`, `LOAD_FAILED`, and `idleReason == ERROR` as playback failure) and surfaces the diagnostic error code in `MediaDetailsView` (#244, #245)
+
+.Changed
+- Promoted `RawMediaListNotifier` to `@Riverpod(keepAlive: true)` with single-flight coalescing (`force: true` follow-up), `O(Δ)` delta disk writes (eliminating post-pull full rewrites and `_readAllFromDisk()`), cross-tenant cache isolation on server/token change, and replaced `invalidate(rawMediaListProvider)` call sites with `upsertLocalRecording` and `refreshLocalFileFlags`; older servers returning `404` on `/api/recordings/sync` continue working via automatic fallback (#244, #245)
+- Server listing optimization and compression: adds composite indexes via migration `20261228080133_recordings-sync-indexes` (applied on startup), `dirSnapshotCache` (10 s TTL with immediate local invalidation), removes synchronous `os.Chtimes` on custom/S3 stores, moves `/var/cache/ilovlya` `atime` refresh off the request path, completes `recordings.updated_at` touches on download/media-kind mutations, and adds toggleable Echo gzip (`HTTP_GZIP_ENABLED`) skipping `/content*`, `/thumbnail`, and `/tv/ws`; older clients (`<= v3.17.0`) remain fully compatible (ilovlya#115, ilovlya#116)
+
 == [3.17.0] - 2026-12-27
 
 .Added
