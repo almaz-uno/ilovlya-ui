@@ -18,6 +18,7 @@ import 'package:ilovlya/src/api/recording_riverpod.dart';
 import 'package:ilovlya/src/api/server_access_riverpod.dart';
 import 'package:ilovlya/src/api/tags_riverpod.dart';
 import 'package:ilovlya/src/model/download.dart';
+import 'package:ilovlya/src/model/format.dart';
 import 'package:ilovlya/src/model/local_download.dart';
 import 'package:ilovlya/src/model/recording_info.dart';
 import 'package:ilovlya/src/model/settings.dart';
@@ -62,6 +63,7 @@ RecordingInfo _rec(
   bool hasFile = false,
   List<String> files = const [],
   List<String> downloads = const [],
+  List<Format>? formats,
   List<TagRef> tags = const [],
   DateTime? createdAt,
   DateTime? updatedAt,
@@ -74,11 +76,40 @@ RecordingInfo _rec(
       hasFile: hasFile,
       files: files,
       downloads: downloads,
+      formats: formats,
       tags: tags,
       createdAt: createdAt ?? DateTime.utc(2026, 12, 1),
       updatedAt: updatedAt ?? DateTime.utc(2026, 12, 1),
       seenAt: seenAt,
       thumbnailUrl: thumbnailUrl.isEmpty ? '/api/recordings/$id/thumbnail' : thumbnailUrl,
+    );
+
+Download _dl(
+  String id,
+  String recordingId, {
+  String status = 'ready',
+  String filename = '',
+  String url = '',
+  String ext = 'mp4',
+  bool playable = false,
+  int size = 1024,
+}) =>
+    Download(
+      id: id,
+      recordingId: recordingId,
+      title: 'Title $recordingId',
+      formatId: '18',
+      filename: filename.isEmpty ? '$recordingId-$id.$ext' : filename,
+      url: url.isEmpty ? '/api/recordings/downloads/$id/content/$recordingId-$id.$ext' : url,
+      ext: ext,
+      resolution: '1280x720',
+      fps: 30,
+      hasVideo: true,
+      hasAudio: true,
+      size: size,
+      status: status,
+      playable: playable,
+      updatedAt: DateTime.utc(2026, 12, 1),
     );
 
 Map<String, dynamic> _syncBody({
@@ -92,6 +123,7 @@ Map<String, dynamic> _syncBody({
   List<RecordingInfo> recordings = const [],
   bool includeServerFileIds = false,
   List<String> serverFileIds = const [],
+  List<Download>? downloads,
 }) =>
     <String, dynamic>{
       'cursor': cursor,
@@ -103,6 +135,7 @@ Map<String, dynamic> _syncBody({
       'next_after_id': nextAfterId,
       'recordings': [for (final r in recordings) r.toJson()],
       if (includeServerFileIds) 'server_file_ids': serverFileIds,
+      if (downloads != null) 'downloads': [for (final d in downloads) d.toJson()],
     };
 
 void main() {
@@ -160,7 +193,8 @@ void main() {
   }
 
   group('MediaSyncStore scoping & persistence (AC-8)', () {
-    test('persists state under media_sync_state_v1 scoped by SHA-256 without storing raw token', () async {
+    test('persists state under media_sync_state_v2 scoped by SHA-256 without storing raw token', () async {
+      expect(mediaSyncStatePrefsKey, 'media_sync_state_v2');
       final store = MediaSyncStore();
       const rawToken = 'super-secret-bearer-token-123';
       final scopeA = computeMediaSyncScopeKey('https://server.test', rawToken);
@@ -310,10 +344,58 @@ void main() {
         expect(c.read(serverAccessProvider).rejected, isFalse);
       }, () => client);
     });
+
+    test('includeDetails: true sends include_details=true, parses downloads[] and rewrites download URLs', () async {
+      final requests = <http.Request>[];
+      final client = MockClient((req) async {
+        requests.add(req);
+        final withDetails = req.url.queryParameters['include_details'] == 'true';
+        return http.Response(
+          jsonEncode(_syncBody(
+            cursor: '2026-12-28T07:10:00Z',
+            fsEtag: 'fs-d',
+            totalCount: 1,
+            recordings: [
+              _rec(
+                'r1',
+                downloads: ['d1'],
+                formats: withDetails
+                    ? [Format(id: '18', ext: 'mp4', resolution: '640x360', fps: 30, hasVideo: true, hasAudio: true)]
+                    : null,
+              ),
+            ],
+            downloads: withDetails ? [_dl('d1', 'r1', status: 'ready')] : null,
+          )),
+          200,
+        );
+      });
+
+      final probeProvider = Provider<Ref>((ref) => ref);
+      await http.runWithClient(() async {
+        final c = makeContainer(serverUrl: 'https://api.example', token: 'tok-1');
+        addTearDown(c.dispose);
+        await c.read(settingsProvider.future);
+        final probeRef = c.read(probeProvider);
+
+        final pNoDetails = await fetchRecordingsSync(probeRef, limit: 100);
+        expect(requests.last.url.queryParameters.containsKey('include_details'), isFalse);
+        expect(pNoDetails.downloads, isNull);
+
+        final pWithDetails = await fetchRecordingsSync(probeRef, limit: 100, includeDetails: true);
+        expect(requests.last.url.queryParameters['include_details'], 'true');
+        expect(pWithDetails.downloads, isNotNull);
+        expect(pWithDetails.downloads!.single.id, 'd1');
+        expect(
+          pWithDetails.downloads!.single.url,
+          'https://api.example/api/recordings/downloads/d1/content/r1-d1.mp4',
+        );
+        expect(pWithDetails.recordings.single.formats?.single.id, '18');
+      }, () => client);
+    });
   });
 
   group('Progressive cold start, cross-tenant isolation & cleanMetadata (AC-8)', () {
-    test('native cold start renders page 1 (limit=50) before backfill (limit=500) completes and saves initialCursor', () async {
+    test('native cold start renders page 1 (limit=50, include_details=true) before backfill (limit=100) completes, persists formats & downloads, and saves initialCursor', () async {
       final page2Started = Completer<void>();
       final releasePage2 = Completer<void>();
       final writtenIds = <String>[];
@@ -333,7 +415,16 @@ void main() {
                 hasMore: true,
                 nextAfterCreatedAt: '2026-12-28T06:00:00Z',
                 nextAfterId: 'r2',
-                recordings: [_rec('r1', hasFile: true), _rec('r2')],
+                recordings: [
+                  _rec(
+                    'r1',
+                    hasFile: true,
+                    downloads: ['d1'],
+                    formats: [Format(id: '18', ext: 'mp4', resolution: '640x360', fps: 30, hasVideo: true, hasAudio: true)],
+                  ),
+                  _rec('r2'),
+                ],
+                downloads: [_dl('d1', 'r1', status: 'ready')],
               )),
               200,
               headers: {'etag': 'W/"sync-init:3:1:1:fs-page1"'},
@@ -347,7 +438,14 @@ void main() {
               fsEtag: 'fs-page2',
               totalCount: 3,
               hasMore: false,
-              recordings: [_rec('r3')],
+              recordings: [
+                _rec(
+                  'r3',
+                  downloads: ['d3'],
+                  formats: [Format(id: '22', ext: 'mp4', resolution: '1280x720', fps: 30, hasVideo: true, hasAudio: true)],
+                ),
+              ],
+              downloads: [_dl('d3', 'r3', status: 'stale')],
             )),
             200,
             headers: {'etag': 'W/"sync-init:3:1:1:fs-page2"'},
@@ -364,19 +462,35 @@ void main() {
         final refresh = c.read(rawMediaListProvider.notifier).refreshFromServer();
         await page2Started.future;
 
-        // Page 1 must already be emitted and persisted before page 2 finishes.
+        // Page 1 must already be emitted and persisted (both recordings & downloads) before page 2 finishes.
         expect(c.read(rawMediaListProvider).requireValue.map((r) => r.id), unorderedEquals(['r1', 'r2']));
         expect(writtenIds, unorderedEquals(['r1', 'r2']));
         expect(syncQueries.first['limit'], '50');
-        expect(syncQueries[1]['limit'], '500');
+        expect(syncQueries.first['include_details'], 'true');
+        expect(syncQueries[1]['limit'], '100');
+        expect(syncQueries[1]['include_details'], 'true');
         expect(syncQueries[1]['after_created_at'], '2026-12-28T06:00:00Z');
         expect(syncQueries[1]['after_id'], 'r2');
+
+        final diskR1 = RecordingInfo.fromJson(
+          jsonDecode(File(p.join(places.recordings().path, 'r1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskR1.formats?.single.id, '18');
+        final diskD1 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskD1.url, 'https://server.test/api/recordings/downloads/d1/content/r1-d1.mp4');
+        expect(diskD1.status, 'ready');
 
         releasePage2.complete();
         await refresh;
 
         expect(c.read(rawMediaListProvider).requireValue.map((r) => r.id), unorderedEquals(['r1', 'r2', 'r3']));
         expect(writtenIds, unorderedEquals(['r1', 'r2', 'r3']));
+        final diskD3 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd3')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskD3.status, 'stale');
 
         // Persisted state keeps page 1's initialCursor, etag = null, latest fsEtag.
         final scopeKey = computeMediaSyncScopeKey('https://server.test', 'secret-token-a');
@@ -462,26 +576,37 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(c.read(rawMediaListProvider).requireValue.map((r) => r.id), unorderedEquals(['w1', 'w2', 'w3']));
 
-        // Next refresh uses steady-state delta sync (since = initialCursor).
+        // Next refresh uses steady-state delta sync (since = initialCursor) and keeps include_details omitted on Web.
         await c.read(rawMediaListProvider.notifier).refreshFromServer();
         expect(syncQueries, hasLength(3));
+        expect(syncQueries[0].containsKey('include_details'), isFalse);
+        expect(syncQueries[1]['limit'], '500');
+        expect(syncQueries[1].containsKey('include_details'), isFalse);
+        expect(syncQueries.last['limit'], '500');
+        expect(syncQueries.last.containsKey('include_details'), isFalse);
         expect(syncQueries.last['since'], '2026-12-28T07:00:00Z');
         expect(syncQueries.last['fs_etag'], 'fs-web-2');
       }, () => client);
     });
 
-    test('cross-tenant scope change wipes stale recording files from disk both at runtime and across restart', () async {
+    test('cross-tenant scope change wipes stale recording and download files from disk both at runtime and across restart', () async {
       final client = MockClient((req) async {
         if (req.url.path == '/api/tags') return http.Response('[]', 200);
         if (req.url.path == '/api/recordings/sync') {
           final tok = req.headers['Authorization'];
-          final recs = tok == 'token-a' ? [_rec('tenant-a-1')] : [_rec('tenant-b-1')];
+          final recs = tok == 'token-a'
+              ? [_rec('tenant-a-1', downloads: ['dl-a-1'])]
+              : [_rec('tenant-b-1', downloads: ['dl-b-1'])];
+          final dls = tok == 'token-a'
+              ? [_dl('dl-a-1', 'tenant-a-1')]
+              : [_dl('dl-b-1', 'tenant-b-1')];
           return http.Response(
             jsonEncode(_syncBody(
               cursor: '2026-12-28T07:00:00Z',
               fsEtag: 'fs-$tok',
               totalCount: recs.length,
               recordings: recs,
+              downloads: dls,
             )),
             200,
           );
@@ -490,29 +615,33 @@ void main() {
       });
 
       await http.runWithClient(() async {
-        // Session 1: Tenant A syncs tenant-a-1 to disk.
+        // Session 1: Tenant A syncs tenant-a-1 and dl-a-1 to disk.
         final c1 = makeContainer(token: 'token-a');
         addTearDown(c1.dispose);
         await c1.read(rawMediaListProvider.future);
         await c1.read(rawMediaListProvider.notifier).refreshFromServer();
         expect(File(p.join(places.recordings().path, 'tenant-a-1')).existsSync(), isTrue);
+        expect(File(p.join(places.downloads().path, 'dl-a-1')).existsSync(), isTrue);
 
-        // Runtime switch to Tenant B wipes tenant-a-1 from disk immediately.
+        // Runtime switch to Tenant B wipes tenant-a-1 and dl-a-1 from disk immediately.
         c1.read(settingsProvider.notifier).updateToken('token-b');
         final afterSwitch = await c1.read(rawMediaListProvider.future);
         expect(afterSwitch, isEmpty);
         expect(File(p.join(places.recordings().path, 'tenant-a-1')).existsSync(), isFalse);
+        expect(File(p.join(places.downloads().path, 'dl-a-1')).existsSync(), isFalse);
 
         await c1.read(rawMediaListProvider.notifier).refreshFromServer();
         expect(c1.read(rawMediaListProvider).requireValue.map((r) => r.id), ['tenant-b-1']);
         expect(File(p.join(places.recordings().path, 'tenant-b-1')).existsSync(), isTrue);
+        expect(File(p.join(places.downloads().path, 'dl-b-1')).existsSync(), isTrue);
 
-        // Fresh container simulating restart with Tenant C wipes tenant-b-1 on startup.
+        // Fresh container simulating restart with Tenant C wipes tenant-b-1 and dl-b-1 on startup.
         final c2 = makeContainer(token: 'token-c');
         addTearDown(c2.dispose);
         final startupList = await c2.read(rawMediaListProvider.future);
         expect(startupList, isEmpty);
         expect(File(p.join(places.recordings().path, 'tenant-b-1')).existsSync(), isFalse);
+        expect(File(p.join(places.downloads().path, 'dl-b-1')).existsSync(), isFalse);
       }, () => client);
     });
 
@@ -1148,6 +1277,228 @@ void main() {
         await c.read(rawMediaListProvider.notifier).refreshFromServer();
         expect(syncHits, 2);
         expect(c.read(rawMediaListProvider).requireValue.map((r) => r.id), ['new-1']);
+      }, () => client);
+    });
+  });
+
+  group('Offline chunked include_details=true sync (formats & downloads)', () {
+    test('steady-state delta updates downloads/<did>, preserves existing formats when incoming formats are empty, and replaces when non-empty', () async {
+      final initialFormats = [
+        Format(id: '18', ext: 'mp4', resolution: '640x360', fps: 30, hasVideo: true, hasAudio: true),
+      ];
+      final updatedFormats = [
+        Format(id: '18', ext: 'mp4', resolution: '640x360', fps: 30, hasVideo: true, hasAudio: true),
+        Format(id: '22', ext: 'mp4', resolution: '1280x720', fps: 30, hasVideo: true, hasAudio: true),
+      ];
+      writeDiskRecording(_rec('r1', title: 'Initial r1', hasFile: true, downloads: ['d1'], formats: initialFormats));
+      File(p.join(places.downloads().path, 'd1')).writeAsStringSync(
+        jsonEncode(_dl('d1', 'r1', status: 'in_progress', url: 'https://server.test/api/recordings/downloads/d1/content/r1-d1.mp4').toJson()),
+      );
+
+      final scopeKey = computeMediaSyncScopeKey('https://server.test', 'secret-token-a');
+      await MediaSyncStore().save(MediaSyncState(
+        scopeKey: scopeKey,
+        cursor: '2026-12-28T07:00:00Z',
+        etag: 'W/"sync:1:1:1:fs1"',
+        fsEtag: 'fs1',
+        initialSyncComplete: true,
+      ));
+
+      var pass = 1;
+      final syncQueries = <Map<String, String>>[];
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/tags') return http.Response('[]', 200);
+        if (req.url.path == '/api/recordings/sync') {
+          syncQueries.add(req.url.queryParameters);
+          if (pass == 1) {
+            // Delta arrives with null/empty formats (e.g. older server) but updated title & download d1 -> ready.
+            return http.Response(
+              jsonEncode(_syncBody(
+                cursor: '2026-12-28T07:01:00Z',
+                fsEtag: 'fs1',
+                totalCount: 1,
+                recordings: [_rec('r1', title: 'Updated r1', hasFile: true, downloads: ['d1'], formats: const [])],
+                downloads: [_dl('d1', 'r1', status: 'ready', size: 9999)],
+              )),
+              200,
+              headers: {'etag': 'W/"sync:1:2:2:fs1"'},
+            );
+          }
+          // Pass 2 arrives with non-empty formats -> replaces existing formats.
+          return http.Response(
+            jsonEncode(_syncBody(
+              cursor: '2026-12-28T07:02:00Z',
+              fsEtag: 'fs1',
+              totalCount: 1,
+              recordings: [_rec('r1', title: 'Updated r1', hasFile: true, downloads: ['d1'], formats: updatedFormats)],
+              downloads: [_dl('d1', 'r1', status: 'ready', size: 12345)],
+            )),
+            200,
+            headers: {'etag': 'W/"sync:1:3:3:fs1"'},
+          );
+        }
+        return http.Response('', 404);
+      });
+
+      await http.runWithClient(() async {
+        final c = makeContainer();
+        addTearDown(c.dispose);
+        await c.read(rawMediaListProvider.future);
+
+        // Pass 1: native steady-state uses limit=100 & include_details=true, preserves existing formats, updates downloads/d1.
+        await c.read(rawMediaListProvider.notifier).refreshFromServer();
+        expect(syncQueries.single['limit'], '100');
+        expect(syncQueries.single['include_details'], 'true');
+
+        final mem1 = c.read(rawMediaListProvider).requireValue.single;
+        expect(mem1.title, 'Updated r1');
+        expect(mem1.formats?.map((f) => f.id), ['18']);
+
+        final diskR1Pass1 = RecordingInfo.fromJson(
+          jsonDecode(File(p.join(places.recordings().path, 'r1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskR1Pass1.formats?.map((f) => f.id), ['18']);
+
+        final diskD1Pass1 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskD1Pass1.status, 'ready');
+        expect(diskD1Pass1.size, 9999);
+        expect(diskD1Pass1.url, 'https://server.test/api/recordings/downloads/d1/content/r1-d1.mp4');
+
+        // Pass 2: non-empty incoming formats replace existing formats.
+        pass = 2;
+        await c.read(rawMediaListProvider.notifier).refreshFromServer();
+        final mem2 = c.read(rawMediaListProvider).requireValue.single;
+        expect(mem2.formats?.map((f) => f.id), ['18', '22']);
+        final diskD1Pass2 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(diskD1Pass2.size, 12345);
+      }, () => client);
+    });
+
+    test('server_file_ids flipping hasFile true -> false marks cached ready downloads stale while preserving local media files', () async {
+      writeDiskRecording(_rec(
+        'r1',
+        hasFile: true,
+        files: ['r1-d1.mp4'],
+        downloads: ['d1', 'd2'],
+      ));
+      File(p.join(places.downloads().path, 'd1')).writeAsStringSync(
+        jsonEncode(_dl('d1', 'r1', status: 'ready', filename: 'r1-d1.mp4', playable: true).toJson()),
+      );
+      File(p.join(places.downloads().path, 'd2')).writeAsStringSync(
+        jsonEncode(_dl('d2', 'r1', status: 'error', filename: 'r1-d2.mp4').toJson()),
+      );
+      final localMedia = File(p.join(places.mediaDir, 'r1-d1.mp4'))..writeAsBytesSync([1, 2, 3, 4]);
+
+      final scopeKey = computeMediaSyncScopeKey('https://server.test', 'secret-token-a');
+      await MediaSyncStore().save(MediaSyncState(
+        scopeKey: scopeKey,
+        cursor: '2026-12-28T07:00:00Z',
+        etag: 'W/"sync:1:1:1:fs1"',
+        fsEtag: 'fs1',
+        initialSyncComplete: true,
+      ));
+
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/tags') return http.Response('[]', 200);
+        if (req.url.path == '/api/recordings/sync') {
+          return http.Response(
+            jsonEncode(_syncBody(
+              cursor: '2026-12-28T07:01:00Z',
+              fsEtag: '0',
+              totalCount: 1,
+              includeServerFileIds: true,
+              serverFileIds: const [],
+            )),
+            200,
+            headers: {'etag': 'W/"sync:1:1:1:0"'},
+          );
+        }
+        return http.Response('', 404);
+      });
+
+      await http.runWithClient(() async {
+        final c = makeContainer();
+        addTearDown(c.dispose);
+        await c.read(rawMediaListProvider.future);
+        expect(c.read(rawMediaListProvider).requireValue.single.hasFile, isTrue);
+
+        await c.read(rawMediaListProvider.notifier).refreshFromServer();
+
+        expect(c.read(rawMediaListProvider).requireValue.single.hasFile, isFalse);
+        expect(c.read(rawMediaListProvider).requireValue.single.hasLocalFile, isTrue);
+        expect(localMedia.existsSync(), isTrue);
+
+        final d1 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd1')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(d1.status, 'stale');
+        expect(d1.playable, isFalse);
+
+        final d2 = Download.fromJson(
+          jsonDecode(File(p.join(places.downloads().path, 'd2')).readAsStringSync()) as Map<String, dynamic>,
+        );
+        expect(d2.status, 'error');
+      }, () => client);
+    });
+
+    test('upgrade from media_sync_state_v1 triggers one clean chunked include_details=true backfill', () async {
+      final scopeKey = computeMediaSyncScopeKey('https://server.test', 'secret-token-a');
+      SharedPreferences.setMockInitialValues({
+        'media_sync_state_v1': jsonEncode({
+          'scope_key': scopeKey,
+          'cursor': '2026-12-28T06:00:00Z',
+          'etag': 'W/"old-v1"',
+          'fs_etag': 'fs-v1',
+          'initial_sync_complete': true,
+        }),
+      });
+      writeDiskRecording(_rec('r1', downloads: ['d1']));
+
+      final syncQueries = <Map<String, String>>[];
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/tags') return http.Response('[]', 200);
+        if (req.url.path == '/api/recordings/sync') {
+          syncQueries.add(req.url.queryParameters);
+          return http.Response(
+            jsonEncode(_syncBody(
+              cursor: '2026-12-28T07:00:00Z',
+              fsEtag: 'fs-v2',
+              totalCount: 1,
+              recordings: [
+                _rec(
+                  'r1',
+                  downloads: ['d1'],
+                  formats: [Format(id: '18', ext: 'mp4', resolution: '640x360', fps: 30, hasVideo: true, hasAudio: true)],
+                ),
+              ],
+              downloads: [_dl('d1', 'r1', status: 'ready')],
+            )),
+            200,
+          );
+        }
+        return http.Response('', 404);
+      });
+
+      await http.runWithClient(() async {
+        final c = makeContainer();
+        addTearDown(c.dispose);
+        // Existing disk cache stays immediately visible before backfill completes.
+        final initial = await c.read(rawMediaListProvider.future);
+        expect(initial.map((r) => r.id), ['r1']);
+
+        await c.read(rawMediaListProvider.notifier).refreshFromServer();
+
+        expect(syncQueries, hasLength(1));
+        expect(syncQueries.single.containsKey('since'), isFalse);
+        expect(syncQueries.single['limit'], '50');
+        expect(syncQueries.single['include_details'], 'true');
+        expect(File(p.join(places.downloads().path, 'd1')).existsSync(), isTrue);
+        final persisted = await c.read(mediaSyncStoreProvider).load(scopeKey);
+        expect(persisted.initialSyncComplete, isTrue);
       }, () => client);
     });
   });

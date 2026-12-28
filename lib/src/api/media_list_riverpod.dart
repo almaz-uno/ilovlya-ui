@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:universal_platform/universal_platform.dart';
 
+import '../model/download.dart';
 import '../model/recording_info.dart';
 import '../model/tag.dart';
 import '../settings/settings_provider.dart';
@@ -221,7 +222,11 @@ class MediaListFilterNotifier extends _$MediaListFilterNotifier {
 class RawMediaListNotifier extends _$RawMediaListNotifier {
   static const limit = MediaListNotifier.limit;
   static const _coldStartFirstPageLimit = 50;
-  static const _syncPageLimit = 500;
+  static const _nativeSyncPageLimit = 100;
+  static const _webSyncPageLimit = 500;
+
+  bool get _useIncludeDetails => !isMediaListWebPlatform();
+  int get _syncPageLimit => isMediaListWebPlatform() ? _webSyncPageLimit : _nativeSyncPageLimit;
 
   Future<void>? _inFlightSync;
   bool _pendingForcedRefresh = false;
@@ -266,7 +271,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       if (!isMediaListWebPlatform()) {
         final sp = await ref.read(storePlacesProvider.future);
         if (!ref.mounted) return const [];
-        _wipeRecordingsDir(sp);
+        _wipeMetadataCacheDirs(sp);
       }
     }
     _activeScopeKey = scopeKey;
@@ -297,15 +302,72 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     return false;
   }
 
-  void _wipeRecordingsDir(StorePlaces sp) {
-    if (sp.dataDir.isEmpty) return;
-    final recordingsDir = sp.recordings();
-    if (!recordingsDir.existsSync()) return;
-    for (final entity in recordingsDir.listSync()) {
+  void _wipeDirContents(Directory dir, String label) {
+    if (!dir.existsSync()) return;
+    for (final entity in dir.listSync()) {
       try {
         entity.deleteSync(recursive: true);
       } catch (e, s) {
-        AppLoggers.media.w('Failed to delete stale recording cache ${entity.path}', error: e, stackTrace: s);
+        AppLoggers.media.w('Failed to delete stale $label cache ${entity.path}', error: e, stackTrace: s);
+      }
+    }
+  }
+
+  void _wipeMetadataCacheDirs(StorePlaces sp) {
+    if (sp.dataDir.isEmpty) return;
+    _wipeDirContents(sp.recordings(), 'recording');
+    _wipeDirContents(sp.downloads(), 'download');
+  }
+
+  RecordingInfo _mergePreservedFormats(RecordingInfo incoming, RecordingInfo? existing) {
+    final incomingHasFormats = incoming.formats != null && incoming.formats!.isNotEmpty;
+    final existingHasFormats = existing?.formats != null && existing!.formats!.isNotEmpty;
+    if (!incomingHasFormats && existingHasFormats) {
+      return incoming.copyWith(formats: existing.formats);
+    }
+    return incoming;
+  }
+
+  Future<void> _persistDownloadsToDisk(
+    StorePlaces? sp,
+    Iterable<Download>? downloads,
+    bool Function() isTagsEpochFresh,
+  ) async {
+    if (sp == null || sp.dataDir.isEmpty || downloads == null) return;
+    final downloadsDirPath = sp.downloads().path;
+    for (final d in downloads) {
+      if (!isTagsEpochFresh()) return;
+      if (d.id.isEmpty) continue;
+      await writeLocalJson(
+        File(p.join(downloadsDirPath, d.id)),
+        d.toJson(),
+        flush: false,
+      );
+    }
+  }
+
+  Future<void> _markCachedDownloadsStale(StorePlaces sp, RecordingInfo rec) async {
+    if (sp.dataDir.isEmpty || rec.downloads.isEmpty) return;
+    final downloadsDirPath = sp.downloads().path;
+    for (final did in rec.downloads) {
+      if (did.isEmpty) continue;
+      final f = File(p.join(downloadsDirPath, did));
+      if (!f.existsSync()) continue;
+      try {
+        final raw = jsonDecode(f.readAsStringSync());
+        if (raw is! Map<String, dynamic>) continue;
+        final download = Download.fromJson(raw);
+        if (download.status != 'ready') continue;
+        await updateLocalJson(f, (json) {
+          final latest = Download.fromJson(json);
+          if (latest.status == 'ready') {
+            latest.status = 'stale';
+            latest.playable = false;
+          }
+          return latest.toJson();
+        }, flush: false);
+      } catch (e, s) {
+        AppLoggers.media.w('Failed to mark cached download stale ${f.path}', error: e, stackTrace: s);
       }
     }
   }
@@ -495,7 +557,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
           ref,
           afterCreatedAt: currentPage.nextAfterCreatedAt,
           afterId: currentPage.nextAfterId,
-          limit: _syncPageLimit,
+          limit: _webSyncPageLimit,
         );
         if (!ref.mounted || !isTagsEpochFresh()) return;
 
@@ -660,7 +722,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         _recordingsById = <String, RecordingInfo>{};
         await store.clear();
         if (sp != null) {
-          _wipeRecordingsDir(sp);
+          _wipeMetadataCacheDirs(sp);
         }
         _activeScopeKey = scopeKey;
         if (ref.mounted && isTagsEpochFresh()) {
@@ -731,7 +793,11 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
   }) async {
     RecordingsSyncPage page1;
     try {
-      page1 = await fetchRecordingsSync(ref, limit: _coldStartFirstPageLimit);
+      page1 = await fetchRecordingsSync(
+        ref,
+        limit: _coldStartFirstPageLimit,
+        includeDetails: _useIncludeDetails,
+      );
     } on SyncEndpointUnsupportedError {
       _syncSupported = false;
       await _runFallbackListSync(sp: sp, isTagsEpochFresh: isTagsEpochFresh);
@@ -746,6 +812,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
     await _applyColdStartPage(
       page1.recordings,
+      downloads: page1.downloads,
       seenIds: seenIds,
       sp: sp,
       isTagsEpochFresh: isTagsEpochFresh,
@@ -766,6 +833,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         afterCreatedAt: currentPage.nextAfterCreatedAt,
         afterId: currentPage.nextAfterId,
         limit: _syncPageLimit,
+        includeDetails: _useIncludeDetails,
       );
       if (!isTagsEpochFresh()) return;
 
@@ -774,6 +842,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       }
       await _applyColdStartPage(
         currentPage.recordings,
+        downloads: currentPage.downloads,
         seenIds: seenIds,
         sp: sp,
         isTagsEpochFresh: isTagsEpochFresh,
@@ -813,6 +882,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
   Future<void> _applyColdStartPage(
     List<RecordingInfo> recordings, {
+    required List<Download>? downloads,
     required Set<String> seenIds,
     required StorePlaces? sp,
     required bool Function() isTagsEpochFresh,
@@ -821,20 +891,22 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     for (final rec in recordings) {
       if (!isTagsEpochFresh()) return;
       seenIds.add(rec.id);
-      if (sp != null) {
-        rec.hasLocalFile = rec.files.any(mediaNames.contains);
-      }
       final existing = _recordingsById[rec.id];
+      final merged = _mergePreservedFormats(rec, existing);
+      if (sp != null) {
+        merged.hasLocalFile = merged.files.any(mediaNames.contains);
+      }
       final needsDiskWrite = sp != null &&
           sp.dataDir.isNotEmpty &&
           (existing == null ||
-              !_sameRecordingJson(existing, rec) ||
-              !File(p.join(sp.recordings().path, rec.id)).existsSync());
-      _recordingsById[rec.id] = rec;
+              !_sameRecordingJson(existing, merged) ||
+              !File(p.join(sp.recordings().path, merged.id)).existsSync());
+      _recordingsById[merged.id] = merged;
       if (needsDiskWrite) {
-        await _writeRecordingToDisk(sp, rec);
+        await _writeRecordingToDisk(sp, merged);
       }
     }
+    await _persistDownloadsToDisk(sp, downloads, isTagsEpochFresh);
   }
 
   Future<void> _runSteadyStateSync({
@@ -853,6 +925,7 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         fsEtag: syncState.fsEtag,
         limit: _syncPageLimit,
         ifNoneMatch: syncState.etag,
+        includeDetails: _useIncludeDetails,
       );
     } on SyncEndpointUnsupportedError {
       _syncSupported = false;
@@ -877,6 +950,11 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     Set<String>? latestServerFileIds = page1.serverFileIds;
 
     final deltaRecordings = <RecordingInfo>[...page1.recordings];
+    final deltaDownloadsById = <String, Download>{
+      if (page1.downloads != null)
+        for (final d in page1.downloads!)
+          if (d.id.isNotEmpty) d.id: d,
+    };
     var currentPage = page1;
 
     while (currentPage.hasMore) {
@@ -890,8 +968,16 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         afterId: currentPage.nextAfterId,
         limit: _syncPageLimit,
         fsEtag: syncState.fsEtag,
+        includeDetails: _useIncludeDetails,
       );
       deltaRecordings.addAll(currentPage.recordings);
+      if (currentPage.downloads != null) {
+        for (final d in currentPage.downloads!) {
+          if (d.id.isNotEmpty) {
+            deltaDownloadsById[d.id] = d;
+          }
+        }
+      }
       if (currentPage.fsEtag.isNotEmpty) {
         lastFsEtag = currentPage.fsEtag;
       }
@@ -913,19 +999,24 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
     for (final rec in deltaById.values) {
       if (!isTagsEpochFresh()) return;
-      if (sp != null) {
-        rec.hasLocalFile = rec.files.any(mediaNames.contains);
-      }
       final existing = _recordingsById[rec.id];
-      final jsonChanged = existing == null || !_sameRecordingJson(existing, rec);
-      final localFlagChanged = existing != null && existing.hasLocalFile != rec.hasLocalFile;
+      final merged = _mergePreservedFormats(rec, existing);
+      if (sp != null) {
+        merged.hasLocalFile = merged.files.any(mediaNames.contains);
+      }
+      final jsonChanged = existing == null || !_sameRecordingJson(existing, merged);
+      final localFlagChanged = existing != null && existing.hasLocalFile != merged.hasLocalFile;
       if (jsonChanged || localFlagChanged) {
-        _recordingsById[rec.id] = rec;
+        _recordingsById[merged.id] = merged;
         anyStateChanged = true;
       }
       if (sp != null && sp.dataDir.isNotEmpty && jsonChanged) {
-        await _writeRecordingToDisk(sp, rec);
+        await _writeRecordingToDisk(sp, merged);
       }
+    }
+
+    if (deltaDownloadsById.isNotEmpty) {
+      await _persistDownloadsToDisk(sp, deltaDownloadsById.values, isTagsEpochFresh);
     }
 
     if (latestServerFileIds != null) {
@@ -934,11 +1025,15 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
         final rec = entry.value;
         final shouldHaveFile = latestServerFileIds.contains(rec.id);
         if (rec.hasFile != shouldHaveFile) {
+          final flippedFromTrueToFalse = rec.hasFile && !shouldHaveFile;
           final flipped = rec.copyWith(hasFile: shouldHaveFile);
           _recordingsById[rec.id] = flipped;
           anyStateChanged = true;
           if (sp != null && sp.dataDir.isNotEmpty) {
             await _writeRecordingToDisk(sp, flipped);
+            if (flippedFromTrueToFalse) {
+              await _markCachedDownloadsStale(sp, flipped);
+            }
           }
         }
       }
@@ -1006,18 +1101,19 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
     for (final rec in recordings) {
       if (!isTagsEpochFresh()) return;
-      if (sp != null) {
-        rec.hasLocalFile = rec.files.any(mediaNames.contains);
-      }
       final existing = _recordingsById[rec.id];
-      final jsonChanged = existing == null || !_sameRecordingJson(existing, rec);
-      final localFlagChanged = existing != null && existing.hasLocalFile != rec.hasLocalFile;
+      final merged = _mergePreservedFormats(rec, existing);
+      if (sp != null) {
+        merged.hasLocalFile = merged.files.any(mediaNames.contains);
+      }
+      final jsonChanged = existing == null || !_sameRecordingJson(existing, merged);
+      final localFlagChanged = existing != null && existing.hasLocalFile != merged.hasLocalFile;
       if (jsonChanged || localFlagChanged) {
-        _recordingsById[rec.id] = rec;
+        _recordingsById[merged.id] = merged;
         anyChanged = true;
       }
       if (sp != null && sp.dataDir.isNotEmpty && jsonChanged) {
-        await _writeRecordingToDisk(sp, rec);
+        await _writeRecordingToDisk(sp, merged);
       }
     }
 

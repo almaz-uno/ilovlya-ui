@@ -9,7 +9,11 @@ import '../utils/logger_provider.dart';
 part 'media_sync_store.g.dart';
 
 /// `SharedPreferences` key storing incremental media sync metadata.
-const String mediaSyncStatePrefsKey = 'media_sync_state_v1';
+///
+/// Bumped to `v2` so clients upgrading from pre-details sync run one clean
+/// progressive chunked `include_details=true` backfill to populate `formats`
+/// and `downloads/` on disk.
+const String mediaSyncStatePrefsKey = 'media_sync_state_v2';
 
 const Object _syncStateSentinel = Object();
 

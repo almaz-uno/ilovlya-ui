@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../model/download.dart';
 import '../model/recording_info.dart';
 import '../settings/settings_provider.dart';
 import '../utils/logger_provider.dart';
@@ -41,6 +42,10 @@ class RecordingsSyncPage {
   /// reconcile `hasFile` flags, including clearing all flags on `[]`.
   final Set<String>? serverFileIds;
 
+  /// `null` when `downloads` is omitted from the JSON payload (`include_details=false`);
+  /// non-null (possibly empty `[]`) when `include_details=true`.
+  final List<Download>? downloads;
+
   const RecordingsSyncPage({
     this.notModified = false,
     this.etag,
@@ -53,6 +58,7 @@ class RecordingsSyncPage {
     this.nextAfterId = '',
     this.recordings = const [],
     this.serverFileIds,
+    this.downloads,
   });
 
   const RecordingsSyncPage.notModified({this.etag})
@@ -65,7 +71,8 @@ class RecordingsSyncPage {
         nextAfterUpdatedAt = '',
         nextAfterId = '',
         recordings = const [],
-        serverFileIds = null;
+        serverFileIds = null,
+        downloads = null;
 
   factory RecordingsSyncPage.fromJson(
     Map<String, dynamic> json, {
@@ -87,6 +94,15 @@ class RecordingsSyncPage {
       serverFileIds = rawIds.map((e) => e as String).toSet();
     }
 
+    List<Download>? downloads;
+    if (json.containsKey('downloads') && json['downloads'] != null) {
+      final rawDownloads = json['downloads'] as List<dynamic>;
+      downloads = Download.fromJsonList(rawDownloads);
+      for (final d in downloads) {
+        d.url = serverUrl + d.url;
+      }
+    }
+
     return RecordingsSyncPage(
       notModified: false,
       etag: etag,
@@ -99,6 +115,7 @@ class RecordingsSyncPage {
       nextAfterId: json['next_after_id'] as String? ?? '',
       recordings: recordings,
       serverFileIds: serverFileIds,
+      downloads: downloads,
     );
   }
 }
@@ -118,11 +135,13 @@ Future<RecordingsSyncPage> fetchRecordingsSync(
   int limit = 500,
   String? fsEtag,
   String? ifNoneMatch,
+  bool includeDetails = false,
 }) async {
   AppLoggers.api.d(
     'Syncing recordings: since=$since, afterCreatedAt=$afterCreatedAt, '
     'afterUpdatedAt=$afterUpdatedAt, afterId=$afterId, limit=$limit, '
-    'fsEtag=$fsEtag, hasIfNoneMatch=${ifNoneMatch != null && ifNoneMatch.isNotEmpty}',
+    'fsEtag=$fsEtag, includeDetails=$includeDetails, '
+    'hasIfNoneMatch=${ifNoneMatch != null && ifNoneMatch.isNotEmpty}',
   );
 
   final settings = await ref.read(settingsProvider.future);
@@ -137,6 +156,7 @@ Future<RecordingsSyncPage> fetchRecordingsSync(
     if (afterUpdatedAt != null && afterUpdatedAt.isNotEmpty) 'after_updated_at': afterUpdatedAt,
     if (afterId != null && afterId.isNotEmpty) 'after_id': afterId,
     if (fsEtag != null && fsEtag.isNotEmpty) 'fs_etag': fsEtag,
+    if (includeDetails) 'include_details': 'true',
   };
   final uri = Uri.parse('$serverUrl/api/recordings/sync').replace(
     queryParameters: queryParameters,
@@ -174,6 +194,7 @@ Future<RecordingsSyncPage> fetchRecordingsSync(
     );
     AppLoggers.api.i(
       'Recordings sync page loaded: count=${page.recordings.length}, '
+      'downloads=${page.downloads?.length ?? 0}, '
       'totalCount=${page.totalCount}, hasMore=${page.hasMore}',
     );
     return page;
