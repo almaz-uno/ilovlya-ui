@@ -42,7 +42,7 @@ final class MediaListFilterNotifierProvider
 }
 
 String _$mediaListFilterNotifierHash() =>
-    r'f0d83628b572b98c7c3724ad0cf0cee89dc6529c';
+    r'9c64caa397e951b4c6d6952cc0611ea51c824775';
 
 abstract class _$MediaListFilterNotifier extends $Notifier<MediaListFilter> {
   MediaListFilter build();
@@ -94,7 +94,7 @@ final class RawMediaListNotifierProvider
 }
 
 String _$rawMediaListNotifierHash() =>
-    r'57785546a83f51a2f1e2d13524200ba51b0658b3';
+    r'c6b960f7cf3f40e92db85a7036114e48b0b3df3b';
 
 /// Cached unfiltered source of recordings. Decouples disk/Web I/O from
 /// reactive in-memory filtering in [MediaListNotifier].

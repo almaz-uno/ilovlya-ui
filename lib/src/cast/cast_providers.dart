@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../api/api_riverpod.dart';
-import '../api/recording_riverpod.dart';
 import '../model/download.dart';
 import '../model/recording_info.dart';
 import '../settings/settings_provider.dart';
@@ -1154,7 +1153,8 @@ class ChromecastSession extends _$ChromecastSession {
 
     final container = ref.container;
 
-    // Auto-dispose-safe server PUT /api/recordings/{id}/position first so it is not blocked by disk I/O.
+    // On native builds, putPositionProvider updates local JSON/providers and records
+    // into ProgressJournalNotifier (without double-writing); on Web it sends HTTP directly.
     final provider = putPositionProvider(recId, position, finished);
     final keepAlive = container.listen(provider, (_, _) {});
     try {
@@ -1163,23 +1163,6 @@ class ChromecastSession extends _$ChromecastSession {
       AppLoggers.cast.w('Failed to persist Chromecast position ${sec}s for $recId', error: e, stackTrace: st);
     } finally {
       keepAlive.close();
-    }
-
-    if (!ref.mounted) {
-      return;
-    }
-
-    // Best-effort local JSON cache update on native builds.
-    try {
-      final recProvider = recordingProvider(recId);
-      final recSub = container.listen(recProvider, (_, _) {});
-      try {
-        await container.read(recProvider.notifier).putPosition(position, finished);
-      } finally {
-        recSub.close();
-      }
-    } catch (e, st) {
-      AppLoggers.cast.d('Local cache position update skipped for $recId', error: e, stackTrace: st);
     }
   }
 

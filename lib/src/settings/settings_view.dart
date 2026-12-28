@@ -8,6 +8,7 @@ import '../api/api.dart';
 import '../api/api_riverpod.dart';
 import '../api/directories_riverpod.dart';
 import '../api/housekeeper_riverpod.dart';
+import '../api/progress_journal_riverpod.dart';
 import '../localization/app_localizations.dart';
 import '../keyboard_shortcuts.dart';
 import '../media/format.dart';
@@ -30,6 +31,7 @@ class SettingsView extends ConsumerStatefulWidget {
 
 class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _cleaningStaleMedia = false;
+  bool _flushingMetadataCleanup = false;
 
   @override
   Widget build(BuildContext context) {
@@ -317,19 +319,46 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         },
       ),
       OutlinedButton(
+        key: const ValueKey('clean_all_metadata_button'),
+        onPressed: _flushingMetadataCleanup
+            ? null
+            : () async {
+                final l10n = AppLocalizations.of(context)!;
+                final count = data.requireValue;
+                final journal = ref.read(progressJournalProvider.notifier);
+                await journal.ensureLoaded();
+                if (!context.mounted) return;
+                if (journal.pendingCountForActiveTenant() > 0) {
+                  setState(() {
+                    _flushingMetadataCleanup = true;
+                  });
+                  try {
+                    await journal.flush(force: true).timeout(const Duration(seconds: 3));
+                  } catch (e, st) {
+                    AppLoggers.media.w('Pre-cleanup progress flush timed out or failed', error: e, stackTrace: st);
+                  } finally {
+                    if (mounted) {
+                      setState(() {
+                        _flushingMetadataCleanup = false;
+                      });
+                    }
+                  }
+                  if (!context.mounted) return;
+                }
+                final unsentCount = journal.pendingCountForActiveTenant();
+                final message = unsentCount > 0
+                    ? l10n.deleteAllMetadataUnsentWarning(count, unsentCount)
+                    : l10n.deleteAllMetadataMessage(count);
+                confirmDialog(context, l10n.areYouSure, message, () async {
+                  final number = await ref.read(localDataProvider.notifier).cleanMetadata();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(AppLocalizations.of(context)!.recordingsCleanedMessage(number)),
+                  ));
+                  Navigator.pop(context);
+                });
+              },
         child: Text(AppLocalizations.of(context)!.cleanAllMetadataForRecordings(data.requireValue)),
-        onPressed: () async {
-          confirmDialog(
-              context, AppLocalizations.of(context)!.areYouSure, AppLocalizations.of(context)!.deleteAllMetadataMessage(data.requireValue),
-              () async {
-            final number = await ref.read(localDataProvider.notifier).cleanMetadata();
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(AppLocalizations.of(context)!.recordingsCleanedMessage(number)),
-            ));
-            Navigator.pop(context);
-          });
-        },
       ),
       if (mediaDirs.hasValue)
         DropdownButtonFormField<String>(

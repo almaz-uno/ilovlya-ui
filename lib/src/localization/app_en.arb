@@ -1734,5 +1734,32 @@
   "castVolumeUnmute": "Unmute",
   "@castVolumeUnmute": { "description": "Tooltip for unmuting Chromecast audio" },
   "castVolumeSlider": "Chromecast volume",
-  "@castVolumeSlider": { "description": "Semantic label for Chromecast volume slider" }
+  "@castVolumeSlider": { "description": "Semantic label for Chromecast volume slider" },
+
+  "tagsOfflineSyncHint": "Offline — tag edits will sync when connected",
+  "@tagsOfflineSyncHint": { "description": "Subtle hint shown on native builds when editing tags offline" },
+  "deleteAllMetadataUnsentWarning": "This will delete ALL metadata for {count, plural, one{{count} recording} other{{count} recordings}},\ndownloaded media files will be retained.\nWarning: {unsentCount, plural, one{{unsentCount} recording has} other{{unsentCount} recordings have}} unsent progress or tag changes. They will be kept in the offline queue and synced when the server is reachable.",
+  "@deleteAllMetadataUnsentWarning": {
+    "description": "Confirmation message for deleting all metadata when unsent offline progress or tag changes remain",
+    "placeholders": {
+      "count": { "type": "int" },
+      "unsentCount": { "type": "int" }
+    }
+  },
+  "rereadPositionButton": "Re-read position ({position})",
+  "@rereadPositionButton": {
+    "description": "Action button in player to jump to a newer position reported by the server",
+    "placeholders": {
+      "position": { "type": "String" }
+    }
+  },
+  "refusedPositionBannerMessage": "Server has a newer position: {position}",
+  "@refusedPositionBannerMessage": {
+    "description": "Non-blocking banner message in player when the server refused a stale local position",
+    "placeholders": {
+      "position": { "type": "String" }
+    }
+  },
+  "dismiss": "Dismiss",
+  "@dismiss": { "description": "Tooltip or label to dismiss a non-blocking banner" }
 }

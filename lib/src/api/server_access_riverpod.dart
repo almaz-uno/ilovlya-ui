@@ -37,11 +37,11 @@ class ServerAccessNotifier extends _$ServerAccessNotifier {
     return ServerAccess(serverUrl: serverUrl, token: token);
   }
 
-  /// [serverUrl] has answered a request sent with [token] with [statusCode]: 401 rejects the token, an answer below
+  /// [serverUrl] has answered a request sent with [token] with [statusCode]: 401 or 403 rejects the token, an answer below
   /// 400 accepts it. A request sent before the server URL or the token changed says nothing about the current pair.
   void answered(String serverUrl, String token, int statusCode) {
     if (serverUrl != state.serverUrl || token != state.token) return;
-    if (statusCode == 401 && !state.rejected) {
+    if ((statusCode == 401 || statusCode == 403) && !state.rejected) {
       state = ServerAccess(serverUrl: serverUrl, token: token, rejected: true);
     } else if (statusCode < 400 && state.rejected) {
       state = ServerAccess(serverUrl: serverUrl, token: token);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:universal_platform/universal_platform.dart';
 
+import '../model/progress_change.dart';
 import '../model/recording_info.dart';
 import '../model/tag.dart';
 import '../settings/settings_provider.dart';
@@ -15,6 +17,7 @@ import 'directories_riverpod.dart';
 import 'exceptions.dart';
 import 'local_json.dart';
 import 'media_list_riverpod.dart';
+import 'progress_journal_riverpod.dart';
 import 'recording_riverpod.dart';
 import 'tags_api.dart';
 
@@ -104,8 +107,12 @@ class TagsNotifier extends _$TagsNotifier {
 
     final sp = await ref.watch(storePlacesProvider.future);
     if (!ref.mounted) return const TagsState();
+    final journal = ref.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    if (!ref.mounted) return const TagsState();
     final cached = _readTagsFromDisk(sp);
-    return TagsState(tags: cached, supported: true, isOffline: false);
+    final merged = journal.mergeTagCatalog(cached);
+    return TagsState(tags: merged, supported: true, isOffline: false);
   }
 
   ({String serverUrl, String token}) _readCurrentAuth(ProviderContainer container) {
@@ -187,6 +194,13 @@ class TagsNotifier extends _$TagsNotifier {
     if (places != null) {
       await _writeTagsToDisk(places, tags);
       if (shouldCommit != null && !shouldCommit()) return null;
+    }
+    if (!isTagsWebPlatform() && !isProgressJournalWebPlatform()) {
+      final journal = ref.container.read(progressJournalProvider.notifier);
+      await journal.ensureLoaded();
+      journal.notifyServerReachable();
+      if (shouldCommit != null && !shouldCommit()) return null;
+      return TagsState(tags: journal.mergeTagCatalog(tags), supported: true, isOffline: false);
     }
     return TagsState(tags: tags, supported: true, isOffline: false);
   }
@@ -384,81 +398,255 @@ class TagsNotifier extends _$TagsNotifier {
   Future<void> attachTag(String recordingId, Tag tag) async {
     final container = ref.container;
     final auth = _readCurrentAuth(container);
-    final api = container.read(tagsApiClientProvider);
-    await _runMutation(() => api.attachTag(recordingId, tag.id));
+
+    if (isTagsWebPlatform() || isProgressJournalWebPlatform()) {
+      final api = container.read(tagsApiClientProvider);
+      await _runMutation(() => api.attachTag(recordingId, tag.id));
+      if (!_matchesCurrentAuth(container, auth)) return;
+
+      _catalogEpoch++;
+      final added = await _updateRecordingTagsLocally(
+        recordingId,
+        (existing) {
+          if (existing.any((t) => t.id == tag.id)) return existing;
+          return _sortedTagRefs([...existing, tag.toRef()]);
+        },
+      );
+
+      if (added) {
+        final current = _currentOrEmpty().tags;
+        final hasTag = current.any((t) => t.id == tag.id);
+        final next = [
+          for (final t in current)
+            t.id == tag.id ? t.copyWith(recordingCount: t.recordingCount + 1) : t,
+          if (!hasTag) tag.copyWith(recordingCount: tag.recordingCount + 1),
+        ];
+        await _commitTags(next, expectedAuth: auth);
+      }
+      return;
+    }
+
+    // Native offline-first path: update locally immediately, record in journal,
+    // and trigger non-blocking flush without bumping _catalogEpoch (preserving
+    // any in-progress 008 multi-page cold-start backfill).
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
     if (!_matchesCurrentAuth(container, auth)) return;
 
-    _catalogEpoch++;
+    final currentTags = _currentOrEmpty().tags;
+    final TagRef targetRef;
+    if (isLocalTagId(tag.id)) {
+      targetRef = journal.recordTagAttachByName(recordingId, tag.name, catalog: currentTags);
+    } else {
+      targetRef = tag.toRef();
+      journal.recordTagAttach(recordingId, targetRef, catalog: currentTags);
+    }
+
     final added = await _updateRecordingTagsLocally(
       recordingId,
       (existing) {
-        if (existing.any((t) => t.id == tag.id)) return existing;
-        return _sortedTagRefs([...existing, tag.toRef()]);
+        if (existing.any((t) => t.id == targetRef.id || t.name.toLowerCase() == targetRef.name.toLowerCase())) {
+          return existing;
+        }
+        return _sortedTagRefs([...existing, targetRef]);
       },
     );
 
-    if (added) {
-      final current = _currentOrEmpty().tags;
-      final hasTag = current.any((t) => t.id == tag.id);
-      final next = [
-        for (final t in current)
-          t.id == tag.id ? t.copyWith(recordingCount: t.recordingCount + 1) : t,
-        if (!hasTag) tag.copyWith(recordingCount: tag.recordingCount + 1),
-      ];
-      await _commitTags(next, expectedAuth: auth);
+    if (added && ref.mounted) {
+      final current = _currentOrEmpty();
+      final hasTag = current.tags.any((t) => t.id == targetRef.id);
+      final next = _sortedTags([
+        for (final t in current.tags)
+          t.id == targetRef.id ? t.copyWith(recordingCount: t.recordingCount + 1) : t,
+        if (!hasTag) Tag(id: targetRef.id, name: targetRef.name, recordingCount: 1),
+      ]);
+      state = AsyncValue.data(current.copyWith(tags: next));
     }
+
+    journal.scheduleFlushForEdit();
   }
 
   Future<Tag> attachTagByName(String recordingId, String rawName) async {
     final name = TagNameValidator.normalize(rawName);
     final container = ref.container;
     final auth = _readCurrentAuth(container);
-    final api = container.read(tagsApiClientProvider);
-    final tag = await _runMutation(() => api.attachTagByName(recordingId, name));
-    if (!_matchesCurrentAuth(container, auth)) return tag;
 
-    _deletedIds.remove(tag.id);
-    final current = _currentOrEmpty().tags;
-    final next = [
-      for (final t in current)
-        if (t.id != tag.id) t,
-      tag,
-    ];
-    await _commitTags(next, expectedAuth: auth);
+    if (isTagsWebPlatform() || isProgressJournalWebPlatform()) {
+      final api = container.read(tagsApiClientProvider);
+      final tag = await _runMutation(() => api.attachTagByName(recordingId, name));
+      if (!_matchesCurrentAuth(container, auth)) return tag;
 
-    await _updateRecordingTagsLocally(
+      _deletedIds.remove(tag.id);
+      final current = _currentOrEmpty().tags;
+      final next = [
+        for (final t in current)
+          if (t.id != tag.id) t,
+        tag,
+      ];
+      await _commitTags(next, expectedAuth: auth);
+
+      await _updateRecordingTagsLocally(
+        recordingId,
+        (existing) {
+          final without = existing.where((t) => t.id != tag.id);
+          return _sortedTagRefs([...without, tag.toRef()]);
+        },
+      );
+
+      return tag;
+    }
+
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    if (!_matchesCurrentAuth(container, auth)) {
+      return Tag(id: localTagIdForName(name), name: name, recordingCount: 1);
+    }
+
+    final currentTags = _currentOrEmpty().tags;
+    final tagRef = journal.recordTagAttachByName(recordingId, name, catalog: currentTags);
+
+    final added = await _updateRecordingTagsLocally(
       recordingId,
       (existing) {
-        final without = existing.where((t) => t.id != tag.id);
-        return _sortedTagRefs([...without, tag.toRef()]);
+        final lower = tagRef.name.toLowerCase();
+        if (existing.any((t) => t.id == tagRef.id || t.name.toLowerCase() == lower)) {
+          return existing;
+        }
+        return _sortedTagRefs([...existing, tagRef]);
       },
     );
 
-    return tag;
+    Tag resolvedTag = Tag(id: tagRef.id, name: tagRef.name, recordingCount: 1);
+    final current = _currentOrEmpty();
+    final existingIdx = current.tags.indexWhere((t) => t.id == tagRef.id);
+    if (existingIdx >= 0) {
+      final existingTag = current.tags[existingIdx];
+      resolvedTag = added ? existingTag.copyWith(recordingCount: existingTag.recordingCount + 1) : existingTag;
+    }
+    if (ref.mounted) {
+      final next = _sortedTags([
+        for (final t in current.tags)
+          if (t.id != tagRef.id) t,
+        resolvedTag,
+      ]);
+      state = AsyncValue.data(current.copyWith(tags: next));
+    }
+
+    journal.scheduleFlushForEdit();
+    return resolvedTag;
   }
 
   Future<void> detachTag(String recordingId, String tagId) async {
     final container = ref.container;
     final auth = _readCurrentAuth(container);
-    final api = container.read(tagsApiClientProvider);
-    await _runMutation(() => api.detachTag(recordingId, tagId));
+
+    if (isTagsWebPlatform() || isProgressJournalWebPlatform()) {
+      final api = container.read(tagsApiClientProvider);
+      await _runMutation(() => api.detachTag(recordingId, tagId));
+      if (!_matchesCurrentAuth(container, auth)) return;
+
+      _catalogEpoch++;
+      final removed = await _updateRecordingTagsLocally(
+        recordingId,
+        (existing) => existing.where((t) => t.id != tagId).toList(),
+      );
+
+      if (removed) {
+        final next = [
+          for (final t in _currentOrEmpty().tags)
+            t.id == tagId
+                ? t.copyWith(recordingCount: t.recordingCount > 0 ? t.recordingCount - 1 : 0)
+                : t,
+        ];
+        await _commitTags(next, expectedAuth: auth);
+      }
+      return;
+    }
+
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
     if (!_matchesCurrentAuth(container, auth)) return;
 
-    _catalogEpoch++;
+    journal.recordTagDetach(recordingId, tagId);
+
     final removed = await _updateRecordingTagsLocally(
       recordingId,
       (existing) => existing.where((t) => t.id != tagId).toList(),
     );
 
-    if (removed) {
-      final next = [
-        for (final t in _currentOrEmpty().tags)
-          t.id == tagId
-              ? t.copyWith(recordingCount: t.recordingCount > 0 ? t.recordingCount - 1 : 0)
-              : t,
-      ];
-      await _commitTags(next, expectedAuth: auth);
+    if (removed && ref.mounted) {
+      final current = _currentOrEmpty();
+      final dropLocal = isLocalTagId(tagId) && !journal.hasPendingLocalTagName(localTagNameKey(tagId));
+      final next = <Tag>[];
+      for (final t in current.tags) {
+        if (t.id == tagId) {
+          if (dropLocal) continue;
+          next.add(t.copyWith(recordingCount: t.recordingCount > 0 ? t.recordingCount - 1 : 0));
+        } else {
+          next.add(t);
+        }
+      }
+      state = AsyncValue.data(current.copyWith(tags: _sortedTags(next)));
     }
+
+    journal.scheduleFlushForEdit();
+  }
+
+  /// Reconciles offline-created `local:<lower_name>` tags with server-resolved
+  /// [Tag] entries across `tagsProvider`, `mediaListFilterProvider`, disk JSON,
+  /// `rawMediaListProvider`, and open `recordingProvider(id)` instances.
+  Future<void> reconcileOfflineTags(List<Tag> serverTags) async {
+    if (serverTags.isEmpty) return;
+    final container = ref.container;
+    final byLocalId = <String, Tag>{
+      for (final t in serverTags) localTagIdForName(t.name): t,
+    };
+    final byServerId = <String, Tag>{
+      for (final t in serverTags) t.id: t,
+    };
+    final resolvedLowerNames = <String>{
+      for (final t in serverTags) t.name.toLowerCase(),
+    };
+
+    for (final t in serverTags) {
+      _deletedIds.remove(t.id);
+    }
+
+    // 1. Update tagsProvider catalog (preserving any other still-pending local tags).
+    final current = _currentOrEmpty();
+    final baseTags = <Tag>[
+      for (final t in current.tags)
+        if (!byLocalId.containsKey(t.id) &&
+            !byServerId.containsKey(t.id) &&
+            !(isLocalTagId(t.id) && resolvedLowerNames.contains(t.name.toLowerCase())))
+          t,
+      ...serverTags,
+    ];
+    final journal = container.read(progressJournalProvider.notifier);
+    final mergedCatalog = journal.mergeTagCatalog(baseTags);
+    if (ref.mounted) {
+      state = AsyncValue.data(current.copyWith(tags: mergedCatalog, supported: true));
+    }
+
+    if (!isTagsWebPlatform() && !isProgressJournalWebPlatform()) {
+      try {
+        final sp = await container.read(storePlacesProvider.future);
+        final realOnly = _sortedTags(mergedCatalog.where((t) => !isLocalTagId(t.id)));
+        await _writeTagsToDisk(sp, realOnly);
+      } catch (e, s) {
+        AppLoggers.media.w('Failed to persist reconciled tags cache', error: e, stackTrace: s);
+      }
+    }
+
+    // 2. Replace local IDs in active session filter selection.
+    final filterNotifier = container.read(mediaListFilterProvider.notifier);
+    for (final entry in byLocalId.entries) {
+      filterNotifier.replaceTagId(entry.key, entry.value.id);
+    }
+
+    // 3. Replace local IDs across cached recordings on disk, rawMediaListProvider,
+    // and open recordingProvider instances.
+    await container.read(rawMediaListProvider.notifier).reconcileOfflineTagsInRecordings(byLocalId);
   }
 
   /// Updates a recording's `tags` on disk (native), in [recordingProvider], and

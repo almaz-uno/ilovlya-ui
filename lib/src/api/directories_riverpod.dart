@@ -35,6 +35,10 @@ class StorePlaces {
     return File(p.join(dataDir, "tags.json"));
   }
 
+  File progressJournalFile() {
+    return File(p.join(dataDir, "progress_journal.json"));
+  }
+
   StorePlaces({
     required this.dataDir,
     required this.mediaDir,

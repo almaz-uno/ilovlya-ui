@@ -584,7 +584,7 @@ final class SetHiddenProvider
   }
 }
 
-String _$setHiddenHash() => r'0eb291e3fa19a3f6db26743a7a3f83038ae27d8c';
+String _$setHiddenHash() => r'695ed4d5a687f03a765edc13ff0d99d90a4efbca';
 
 final class SetHiddenFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<void>, String> {
@@ -653,7 +653,7 @@ final class UnsetHiddenProvider
   }
 }
 
-String _$unsetHiddenHash() => r'33f4cf41b3c690552d6e48022d52f9f8e53ab69e';
+String _$unsetHiddenHash() => r'b46ccf03a5dca94aa9447caf2bb8cde8102000a2';
 
 final class UnsetHiddenFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<void>, String> {
@@ -722,7 +722,7 @@ final class SetSeenProvider
   }
 }
 
-String _$setSeenHash() => r'7722e4e3afbc89396d61c67f6955ce465d302e4c';
+String _$setSeenHash() => r'2e5860901a196954dc22d5949034beb1d2cc694a';
 
 final class SetSeenFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<void>, String> {
@@ -791,7 +791,7 @@ final class UnsetSeenProvider
   }
 }
 
-String _$unsetSeenHash() => r'4ffbb5eefb54895daa6828ac93d573f895035937';
+String _$unsetSeenHash() => r'db4361db0873d3120d20da5342febc1a91232f66';
 
 final class UnsetSeenFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<void>, String> {
@@ -860,7 +860,7 @@ final class PutPositionProvider
   }
 }
 
-String _$putPositionHash() => r'93a3d8a18d15ed2a4e6cee179c92f6e93ff14970';
+String _$putPositionHash() => r'603fafb2b145e4ea511520e0973713f2f380cc38';
 
 final class PutPositionFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<void>, (String, Duration, bool)> {
@@ -917,7 +917,7 @@ final class GetTenantProvider
   }
 }
 
-String _$getTenantHash() => r'5b8c44adcb7f57cc52f01aa4be1f77c003a66f46';
+String _$getTenantHash() => r'c8ac9f9a0a882fe2ddcfd78a14ea7fce4621e1d8';
 
 @ProviderFor(deleteDownloadContent)
 final deleteDownloadContentProvider = DeleteDownloadContentFamily._();

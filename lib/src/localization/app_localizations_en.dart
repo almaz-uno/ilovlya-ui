@@ -1250,4 +1250,27 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get castVolumeSlider => 'Chromecast volume';
+
+  @override
+  String get tagsOfflineSyncHint => 'Offline — tag edits will sync when connected';
+
+  @override
+  String deleteAllMetadataUnsentWarning(int count, int unsentCount) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count recordings', one: '$count recording');
+    String _temp1 = intl.Intl.pluralLogic(unsentCount, locale: localeName, other: '$unsentCount recordings have', one: '$unsentCount recording has');
+    return 'This will delete ALL metadata for $_temp0,\ndownloaded media files will be retained.\nWarning: $_temp1 unsent progress or tag changes. They will be kept in the offline queue and synced when the server is reachable.';
+  }
+
+  @override
+  String rereadPositionButton(String position) {
+    return 'Re-read position ($position)';
+  }
+
+  @override
+  String refusedPositionBannerMessage(String position) {
+    return 'Server has a newer position: $position';
+  }
+
+  @override
+  String get dismiss => 'Dismiss';
 }

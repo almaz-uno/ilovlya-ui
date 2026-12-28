@@ -165,7 +165,17 @@ class LocalDataNotifier extends _$LocalDataNotifier {
     final mediaList = container.read(mediaListProvider.notifier);
     final number = state.requireValue;
     final sp = await placesFuture;
-    sp.data().deleteSync(recursive: true);
+    // Delete ONLY cache subdirectories and tags.json, leaving progress_journal.json
+    // untouched on disk across all tenants.
+    for (final dir in [sp.recordings(), sp.thumbnails(), sp.downloads()]) {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+    }
+    final tagsFile = sp.tagsFile();
+    if (tagsFile.existsSync()) {
+      tagsFile.deleteSync();
+    }
     sp.recordings().createSync(recursive: true);
     sp.thumbnails().createSync(recursive: true);
     sp.downloads().createSync(recursive: true);

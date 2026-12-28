@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:ilovlya/src/api/media_list_riverpod.dart';
+import 'package:ilovlya/src/api/progress_journal_riverpod.dart';
 import 'package:ilovlya/src/api/recording_riverpod.dart';
 import 'package:ilovlya/src/utils/logger_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../model/download.dart';
+import '../model/progress_change.dart';
 import '../model/recording_info.dart';
 import '../model/tenant.dart';
 import '../model/url_info.dart';
@@ -198,86 +202,309 @@ Future<Download> newDownload(Ref ref, String recordingId, String format) async {
   return Download.fromJson(jsonDecode(utf8.decode(res.bodyBytes)));
 }
 
-@riverpod
-Future<void> setHidden(Ref ref, String recordingId) async {
-  final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
-  await _hidden(serverURL, recordingId, http.put, getAuthHeader(ref));
-}
-
-@riverpod
-Future<void> unsetHidden(Ref ref, String recordingId) async {
-  final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
-  await _hidden(serverURL, recordingId, http.delete, getAuthHeader(ref));
-}
-
-Future<void> _hidden(String serverURL, String recordingId, HttpMethod httpMethod, Map<String, String> headers) async {
-  final path = '/api/recordings/$recordingId/hidden';
-
-  final res = await httpMethod(
-    Uri.parse("$serverURL$path"),
-    headers: headers,
-  ).timeout(requestTimeout);
-
-  if (res.statusCode >= 400) {
-    throw HttpStatusError.by("Unable to set or unset hidden for $recordingId", res);
+RecordingInfo? _findExistingRecording(ProviderContainer container, String recordingId) {
+  final recProvider = recordingProvider(recordingId);
+  if (container.exists(recProvider)) {
+    final value = container.read(recProvider).value;
+    if (value != null) return value;
   }
-}
-
-Future<void> _seen(String serverURL, String recordingId, HttpMethod httpMethod, Map<String, String> headers) async {
-  final path = '/api/recordings/$recordingId/seen';
-
-  final res = await httpMethod(
-    Uri.parse("$serverURL$path"),
-    headers: headers,
-  ).timeout(requestTimeout);
-
-  if (res.statusCode >= 400) {
-    throw HttpStatusError.by("Unable to set or unset seen for $recordingId", res);
+  if (container.exists(rawMediaListProvider)) {
+    final list = container.read(rawMediaListProvider).value;
+    if (list != null) {
+      for (final r in list) {
+        if (r.id == recordingId) return r;
+      }
+    }
   }
+  return null;
 }
 
-@riverpod
-Future<void> setSeen(Ref ref, String recordingId) async {
-  ref.read(recordingProvider(recordingId).notifier).putPosition(null, true);
-  final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
-  await _seen(serverURL, recordingId, http.put, getAuthHeader(ref));
-}
-
-@riverpod
-Future<void> unsetSeen(Ref ref, String recordingId) async {
-  ref.read(recordingProvider(recordingId).notifier).putPosition(null, false);
-  final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
-  await _seen(serverURL, recordingId, http.delete, getAuthHeader(ref));
-}
-
-//g.PUT("/recordings/:id/position", cont.putPosition)
-@riverpod
-Future<void> putPosition(Ref ref, String recordingId, Duration position, bool finished) async {
-
-  final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
-  final path = '/api/recordings/$recordingId/position';
-
+/// Sends a batch of progress and tag deltas to `PUT /api/recordings/progress`.
+Future<ProgressBatchResponse> putProgressBatch({
+  required String serverUrl,
+  required String token,
+  required List<Map<String, dynamic>> items,
+  void Function(int statusCode)? reportAccess,
+}) async {
+  const path = '/api/recordings/progress';
   final res = await http
       .put(
-        Uri.parse("$serverURL$path"),
-        headers: getAuthHeader(ref)
-          ..addAll({
-            'Content-Type': 'application/json; charset=UTF-8',
-          }),
+        Uri.parse('$serverUrl$path'),
+        headers: <String, String>{
+          'Authorization': token,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: jsonEncode(<String, dynamic>{'items': items}),
+      )
+      .timeout(requestTimeout);
+  reportAccess?.call(res.statusCode);
+
+  if (res.statusCode >= 400) {
+    throw HttpStatusError.by('Unable to put progress batch (${items.length} items)', res);
+  }
+
+  final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('Progress batch response must be a JSON object');
+  }
+  return ProgressBatchResponse.fromJson(decoded);
+}
+
+/// Direct HTTP `PUT /api/recordings/{id}/position` (used on Web and 404 legacy fallback).
+Future<void> putPositionHttp({
+  required String serverUrl,
+  required String token,
+  required String recordingId,
+  required Duration position,
+  required bool finished,
+  void Function(int statusCode)? reportAccess,
+}) async {
+  final path = '/api/recordings/$recordingId/position';
+  final res = await http
+      .put(
+        Uri.parse('$serverUrl$path'),
+        headers: <String, String>{
+          'Authorization': token,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
         body: jsonEncode(<String, dynamic>{
           'position': position.inSeconds,
           'finished': finished,
         }),
       )
       .timeout(const Duration(seconds: 5));
+  reportAccess?.call(res.statusCode);
 
   if (res.statusCode >= 400) {
-    throw HttpStatusError.by("Unable to post position $position for $recordingId", res);
+    throw HttpStatusError.by('Unable to post position $position for $recordingId', res);
+  }
+}
+
+/// Direct HTTP `PUT`/`DELETE /api/recordings/{id}/seen` (used on Web and 404 legacy fallback).
+Future<void> setSeenHttp({
+  required String serverUrl,
+  required String token,
+  required String recordingId,
+  required bool seen,
+  void Function(int statusCode)? reportAccess,
+}) async {
+  final path = '/api/recordings/$recordingId/seen';
+  final HttpMethod method = seen ? http.put : http.delete;
+  final res = await method(
+    Uri.parse('$serverUrl$path'),
+    headers: <String, String>{'Authorization': token},
+  ).timeout(requestTimeout);
+  reportAccess?.call(res.statusCode);
+
+  if (res.statusCode >= 400) {
+    throw HttpStatusError.by('Unable to set or unset seen for $recordingId', res);
+  }
+}
+
+/// Direct HTTP `PUT`/`DELETE /api/recordings/{id}/hidden` (used on Web and 404 legacy fallback).
+Future<void> setHiddenHttp({
+  required String serverUrl,
+  required String token,
+  required String recordingId,
+  required bool hidden,
+  void Function(int statusCode)? reportAccess,
+}) async {
+  final path = '/api/recordings/$recordingId/hidden';
+  final HttpMethod method = hidden ? http.put : http.delete;
+  final res = await method(
+    Uri.parse('$serverUrl$path'),
+    headers: <String, String>{'Authorization': token},
+  ).timeout(requestTimeout);
+  reportAccess?.call(res.statusCode);
+
+  if (res.statusCode >= 400) {
+    throw HttpStatusError.by('Unable to set or unset hidden for $recordingId', res);
+  }
+}
+
+@riverpod
+Future<void> setHidden(Ref ref, String recordingId) async {
+  final link = ref.keepAlive();
+  try {
+    if (isProgressJournalWebPlatform()) {
+      final settings = await ref.read(settingsProvider.future);
+      await setHiddenHttp(
+        serverUrl: settings.serverUrl,
+        token: settings.token,
+        recordingId: recordingId,
+        hidden: true,
+      );
+      return;
+    }
+
+    final container = ref.container;
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    final existing = _findExistingRecording(container, recordingId);
+    final recProvider = recordingProvider(recordingId);
+    final recSub = container.listen(recProvider, (_, _) {});
+    try {
+      await container.read(recProvider.notifier).applyLocalFlags(hidden: true);
+      final meta = container.read(recProvider.notifier).consumeLastMutationMeta();
+      journal.recordHidden(recordingId, true, baseTag: existing?.progressTag ?? meta?.baseTag);
+      journal.scheduleFlushForEdit();
+    } finally {
+      recSub.close();
+    }
+  } finally {
+    link.close();
+  }
+}
+
+@riverpod
+Future<void> unsetHidden(Ref ref, String recordingId) async {
+  final link = ref.keepAlive();
+  try {
+    if (isProgressJournalWebPlatform()) {
+      final settings = await ref.read(settingsProvider.future);
+      await setHiddenHttp(
+        serverUrl: settings.serverUrl,
+        token: settings.token,
+        recordingId: recordingId,
+        hidden: false,
+      );
+      return;
+    }
+
+    final container = ref.container;
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    final existing = _findExistingRecording(container, recordingId);
+    final recProvider = recordingProvider(recordingId);
+    final recSub = container.listen(recProvider, (_, _) {});
+    try {
+      await container.read(recProvider.notifier).applyLocalFlags(hidden: false);
+      final meta = container.read(recProvider.notifier).consumeLastMutationMeta();
+      journal.recordHidden(recordingId, false, baseTag: existing?.progressTag ?? meta?.baseTag);
+      journal.scheduleFlushForEdit();
+    } finally {
+      recSub.close();
+    }
+  } finally {
+    link.close();
+  }
+}
+
+@riverpod
+Future<void> setSeen(Ref ref, String recordingId) async {
+  final link = ref.keepAlive();
+  try {
+    if (isProgressJournalWebPlatform()) {
+      final settings = await ref.read(settingsProvider.future);
+      await setSeenHttp(
+        serverUrl: settings.serverUrl,
+        token: settings.token,
+        recordingId: recordingId,
+        seen: true,
+      );
+      return;
+    }
+
+    final container = ref.container;
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    final existing = _findExistingRecording(container, recordingId);
+    final recProvider = recordingProvider(recordingId);
+    final recSub = container.listen(recProvider, (_, _) {});
+    try {
+      await container.read(recProvider.notifier).applyLocalFlags(seen: true);
+      final meta = container.read(recProvider.notifier).consumeLastMutationMeta();
+      journal.recordSeen(recordingId, true, baseTag: existing?.progressTag ?? meta?.baseTag);
+      journal.scheduleFlushForEdit();
+    } finally {
+      recSub.close();
+    }
+  } finally {
+    link.close();
+  }
+}
+
+@riverpod
+Future<void> unsetSeen(Ref ref, String recordingId) async {
+  final link = ref.keepAlive();
+  try {
+    if (isProgressJournalWebPlatform()) {
+      final settings = await ref.read(settingsProvider.future);
+      await setSeenHttp(
+        serverUrl: settings.serverUrl,
+        token: settings.token,
+        recordingId: recordingId,
+        seen: false,
+      );
+      return;
+    }
+
+    final container = ref.container;
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    final existing = _findExistingRecording(container, recordingId);
+    final recProvider = recordingProvider(recordingId);
+    final recSub = container.listen(recProvider, (_, _) {});
+    try {
+      await container.read(recProvider.notifier).applyLocalFlags(seen: false);
+      final meta = container.read(recProvider.notifier).consumeLastMutationMeta();
+      journal.recordSeen(recordingId, false, baseTag: existing?.progressTag ?? meta?.baseTag);
+      journal.scheduleFlushForEdit();
+    } finally {
+      recSub.close();
+    }
+  } finally {
+    link.close();
+  }
+}
+
+//g.PUT("/recordings/:id/position", cont.putPosition)
+@riverpod
+Future<void> putPosition(Ref ref, String recordingId, Duration position, bool finished) async {
+  final link = ref.keepAlive();
+  try {
+    if (isProgressJournalWebPlatform()) {
+      final settings = await ref.read(settingsProvider.future);
+      await putPositionHttp(
+        serverUrl: settings.serverUrl,
+        token: settings.token,
+        recordingId: recordingId,
+        position: position,
+        finished: finished,
+      );
+      return;
+    }
+
+    final container = ref.container;
+    final journal = container.read(progressJournalProvider.notifier);
+    await journal.ensureLoaded();
+    final existing = _findExistingRecording(container, recordingId);
+    final recProvider = recordingProvider(recordingId);
+    final recSub = container.listen(recProvider, (_, _) {});
+    try {
+      await container.read(recProvider.notifier).putPosition(position, finished);
+      final meta = container.read(recProvider.notifier).consumeLastMutationMeta();
+      final baseTag = existing?.progressTag ?? meta?.baseTag;
+      final alreadySeen = existing != null ? existing.seenAt != null : (meta?.alreadySeen ?? false);
+      journal.recordPosition(
+        recordingId,
+        position,
+        finished: finished,
+        baseTag: baseTag,
+        alreadySeen: alreadySeen,
+      );
+      journal.scheduleFlushForPlayback(immediate: finished);
+    } finally {
+      recSub.close();
+    }
+  } finally {
+    link.close();
   }
 }
 
 @riverpod
 Future<Tenant> getTenant(Ref ref) async {
+  final container = ref.container;
   final serverURL = ref.watch(settingsProvider.select((value) => value.requireValue.serverUrl));
   const path = '/api/tenant';
 
@@ -288,6 +515,9 @@ Future<Tenant> getTenant(Ref ref) async {
 
   if (res.statusCode >= 400) {
     throw HttpStatusError.by("Unable to get tenant info", res);
+  }
+  if (!isProgressJournalWebPlatform() && container.exists(progressJournalProvider)) {
+    container.read(progressJournalProvider.notifier).notifyServerReachable();
   }
   return Tenant.fromJson(jsonDecode(utf8.decode(res.bodyBytes)));
 }

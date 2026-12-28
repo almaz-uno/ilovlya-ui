@@ -17,6 +17,7 @@ import 'package:universal_platform/universal_platform.dart';
 import '../../api/api_riverpod.dart';
 import '../../api/local_download_task_riverpod.dart';
 import '../../api/media_list_riverpod.dart';
+import '../../api/progress_journal_riverpod.dart';
 import '../../api/recording_riverpod.dart';
 import '../../api/thumbnail_riverpod.dart';
 import '../../localization/app_localizations.dart';
@@ -140,6 +141,7 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
   bool _hasAttemptedSwitch = false; // Flag to prevent multiple switch attempts
   bool _isFirstDurationEvent = true; // Flag to auto-play only on first duration event
   bool _mediaOpened = false; // Guards against stale video dimensions from a previous recording on the shared Player
+  bool _wasPlaying = false;
   bool _deactivated = false;
   bool _interrupted = false; // The stream ended before the recording did; reopening at the position
   int _reopenAttempts = 0;
@@ -267,10 +269,27 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
       ]);
     }
 
+    // Track playing transitions: forward playback-download state when active and
+    // persist/flush position immediately on pause (true -> false) on native builds.
+    _wasPlaying = _player.state.playing;
+    _playingSubs = _player.stream.playing.listen((playing) {
+      if (widget.source != null) {
+        ref.read(playbackDownloadsProvider.notifier).playerPlaying = playing;
+      }
+      if (!isProgressJournalWebPlatform() && _wasPlaying && !playing && mounted && !_deactivated) {
+        final pos = _player.state.position;
+        if (pos > Duration.zero) {
+          _sendPosition(widget.recording.id, pos, false);
+          final journal = ref.read(progressJournalProvider.notifier);
+          unawaited(journal.persistNow());
+          journal.scheduleFlushForEdit();
+        }
+      }
+      _wasPlaying = playing;
+    });
+
     // While it plays from a playback download, the local endpoint keeps listening with the application in the background.
     if (widget.source != null) {
-      final downloads = ref.read(playbackDownloadsProvider.notifier);
-      _playingSubs = _player.stream.playing.listen((playing) => downloads.playerPlaying = playing);
       // An open that fails leaves the player at 0:00 with nothing to wait for: libmpv reports an error and goes idle,
       // and no `completed` follows. That happens when the endpoint gave up the read, or lost its connections, while the
       // application was in the background (#144). Errors once the source has loaded are left to libmpv.
@@ -384,14 +403,31 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
     _reopen();
   }
 
-  /// Sends the position of an interruption until the server takes it: the server is often what went away, and with
-  /// the playback stopped no periodic position follows to correct it. The retries run on the container, past this
-  /// screen, and give way to any newer position written for the recording.
+  /// Sends the position of an interruption until the server takes it: on native
+  /// builds this delegates directly to the persistent progress journal; on Web it
+  /// keeps the in-memory retry loop because Web has no local journal store.
   void _keepPosition(Duration position) {
     final id = widget.recording.id;
     final container = ProviderScope.containerOf(context, listen: false);
     final generation = _positionWrites[id] = (_positionWrites[id] ?? 0) + 1;
-    container.read(recordingProvider(id).notifier).putPosition(position, false);
+    if (!isProgressJournalWebPlatform()) {
+      final provider = putPositionProvider(id, position, false);
+      final keepAlive = container.listen(provider, (_, _) {});
+      unawaited(() async {
+        try {
+          await container.read(provider.future);
+          final journal = container.read(progressJournalProvider.notifier);
+          await journal.persistNow();
+          journal.scheduleFlushForEdit();
+        } catch (e, s) {
+          AppLoggers.player.w('Failed to journal interrupted position for $id', error: e, stackTrace: s);
+        } finally {
+          keepAlive.close();
+        }
+      }());
+      return;
+    }
+
     unawaited(() async {
       for (var attempt = 1; attempt <= 120 && _positionWrites[id] == generation; attempt++) {
         final provider = putPositionProvider(id, position, false);
@@ -628,6 +664,33 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
   @override
   void deactivate() {
     _deactivated = true;
+    // Persist the current playback position and flush the journal on exit (native).
+    if (!isProgressJournalWebPlatform()) {
+      final container = ProviderScope.containerOf(context, listen: false);
+      final pos = _player.state.position;
+      final recId = widget.recording.id;
+      if (pos > Duration.zero) {
+        final provider = putPositionProvider(recId, pos, false);
+        final keepAlive = container.listen(provider, (_, _) {});
+        unawaited(() async {
+          try {
+            await container.read(provider.future);
+          } catch (_) {
+            // Best-effort save on exit.
+          } finally {
+            keepAlive.close();
+          }
+          if (container.exists(progressJournalProvider)) {
+            final journal = container.read(progressJournalProvider.notifier);
+            await journal.persistNow();
+            journal.scheduleFlushForEdit();
+          }
+        }());
+      } else if (container.exists(progressJournalProvider)) {
+        final journal = container.read(progressJournalProvider.notifier);
+        unawaited(journal.persistNow());
+      }
+    }
     // Stop UI-updating streams immediately.
     _cancelSubscriptions();
     // A playback download outlives the player: it continues unattended.
@@ -693,11 +756,14 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
 
   void _sendPosition(String recordingId, Duration position, bool autoFinished) {
     _positionWrites[recordingId] = (_positionWrites[recordingId] ?? 0) + 1;
-    if (ref.watch(settingsProvider.select((s) => s.value?.autoViewed)) == false) {
+    if (ref.read(settingsProvider.select((s) => s.value?.autoViewed)) == false) {
       autoFinished = false;
     }
-    ref.read(recordingProvider(recordingId).notifier).putPosition(position, autoFinished);
-    ref.read(putPositionProvider(recordingId, position, autoFinished));
+    unawaited(
+      ref.read(putPositionProvider(recordingId, position, autoFinished).future).catchError((Object e) {
+        AppLoggers.player.w('Failed to write position for $recordingId', error: e);
+      }),
+    );
   }
 
   /// What "Playing from" shows. A playback download is played through the local endpoint whatever its state, so its
@@ -893,6 +959,64 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
                             ],
                           ),
                         ),
+                      ),
+                      // Non-blocking "Re-read position" affordance when the server reports
+                      // a newer position for this recording (ilovlya-ui#41).
+                      Consumer(
+                        builder: (context, ref, child) {
+                          final refused = ref.watch(
+                            progressJournalProvider.select((s) => s.refusedPositions[widget.recording.id]),
+                          );
+                          if (refused == null) return const SizedBox.shrink();
+                          final l10n = AppLocalizations.of(context)!;
+                          final formatted = formatDuration(refused.serverPosition);
+                          return Padding(
+                            key: const ValueKey('refused_position_banner'),
+                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                            child: Material(
+                              color: Theme.of(context).colorScheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    Text(
+                                      l10n.refusedPositionBannerMessage(formatted),
+                                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                            color: Theme.of(context).colorScheme.onSecondaryContainer,
+                                          ),
+                                    ),
+                                    FilledButton.tonal(
+                                      key: const ValueKey('reread_position_button'),
+                                      onPressed: () {
+                                        _seek(refused.serverPosition);
+                                        widget.recording.position = refused.serverPosition.inSeconds;
+                                        ref
+                                            .read(progressJournalProvider.notifier)
+                                            .dismissRefusedPosition(widget.recording.id);
+                                      },
+                                      child: Text(l10n.rereadPositionButton(formatted)),
+                                    ),
+                                    IconButton(
+                                      key: const ValueKey('dismiss_refused_position_button'),
+                                      tooltip: l10n.dismiss,
+                                      icon: const Icon(Icons.close, size: 18),
+                                      onPressed: () {
+                                        ref
+                                            .read(progressJournalProvider.notifier)
+                                            .dismissRefusedPosition(widget.recording.id);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),

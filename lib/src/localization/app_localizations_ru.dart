@@ -1271,4 +1271,27 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get castVolumeSlider => 'Громкость Chromecast';
+
+  @override
+  String get tagsOfflineSyncHint => 'Нет сети — изменения тегов синхронизируются при подключении';
+
+  @override
+  String deleteAllMetadataUnsentWarning(int count, int unsentCount) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count записи', many: '$count записей', few: '$count записей', one: '$count записи');
+    String _temp1 = intl.Intl.pluralLogic(unsentCount, locale: localeName, other: '$unsentCount записи', many: '$unsentCount записей', few: '$unsentCount записей', one: '$unsentCount записи');
+    return 'Это удалит ВСЕ метаданные для $_temp0,\nзагруженные медиафайлы будут сохранены.\nВнимание: у $_temp1 есть неотправленные изменения прогресса или тегов. Они сохранятся в локальной очереди и отправятся при появлении связи с сервером.';
+  }
+
+  @override
+  String rereadPositionButton(String position) {
+    return 'Перечитать позицию ($position)';
+  }
+
+  @override
+  String refusedPositionBannerMessage(String position) {
+    return 'На сервере более новая позиция: $position';
+  }
+
+  @override
+  String get dismiss => 'Скрыть';
 }

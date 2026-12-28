@@ -51,7 +51,7 @@ final class ServerAccessNotifierProvider
 }
 
 String _$serverAccessNotifierHash() =>
-    r'120d7511bd191736432b72e3a1df3086230009b5';
+    r'7c7f695f99787c5bf084b4d81f9843ef1ad6a69d';
 
 /// Whether the server of the settings accepts their token, as the requests that poll it have found (#211). A new token
 /// or server URL starts afresh, not rejected: the user has changed it to be tried, and what another server answered
