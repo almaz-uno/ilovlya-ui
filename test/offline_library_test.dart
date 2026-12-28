@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:ilovlya/src/api/api_riverpod.dart';
 import 'package:ilovlya/src/api/directories_riverpod.dart';
 import 'package:ilovlya/src/api/downloads_riverpod.dart';
@@ -114,12 +115,14 @@ void main() {
   test('unchanged server recordings keep their cache mtime', () async {
     final epoch = DateTime.utc(2020);
     recordFile().setLastModifiedSync(epoch);
-    final c = createContainer(serverRecordings: [recording]);
-    await c.read(mediaListProvider.future);
-    await c.read(mediaListProvider.notifier).refreshFromServer();
-    expect(recordFile().lastModifiedSync().toUtc(), epoch);
-    expect(c.read(mediaListProvider).requireValue.single.id, 'r1');
-    expect(places.recordings().listSync().whereType<Directory>(), isEmpty);
+    await http.runWithClient(() async {
+      final c = createContainer(serverRecordings: [recording]);
+      await c.read(mediaListProvider.future);
+      await c.read(mediaListProvider.notifier).refreshFromServer();
+      expect(recordFile().lastModifiedSync().toUtc(), epoch);
+      expect(c.read(mediaListProvider).requireValue.single.id, 'r1');
+      expect(places.recordings().listSync().whereType<Directory>(), isEmpty);
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 
   test('changed and new server recordings are saved and staging is ignored',
@@ -130,19 +133,21 @@ void main() {
     final staging = Directory(p.join(places.recordings().path, '.json-write'))
       ..createSync();
     File(p.join(staging.path, 'interrupted.json')).writeAsStringSync('');
-    final c = createContainer(serverRecordings: [changed, added]);
-    await c.read(mediaListProvider.future);
-    await c.read(mediaListProvider.notifier).refreshFromServer();
-    expect(jsonDecode(recordFile().readAsStringSync())['title'], 'Changed');
-    expect(
-        jsonDecode(File(p.join(places.recordings().path, 'r2'))
-            .readAsStringSync())['title'],
-        'New');
-    expect(c.read(mediaListProvider).requireValue.map((r) => r.id),
-        unorderedEquals(['r1', 'r2']));
-    expect(places.recordings().listSync().whereType<Directory>().length, 1);
-    expect(staging.listSync().map((f) => p.basename(f.path)),
-        ['interrupted.json']);
+    await http.runWithClient(() async {
+      final c = createContainer(serverRecordings: [changed, added]);
+      await c.read(mediaListProvider.future);
+      await c.read(mediaListProvider.notifier).refreshFromServer();
+      expect(jsonDecode(recordFile().readAsStringSync())['title'], 'Changed');
+      expect(
+          jsonDecode(File(p.join(places.recordings().path, 'r2'))
+              .readAsStringSync())['title'],
+          'New');
+      expect(c.read(mediaListProvider).requireValue.map((r) => r.id),
+          unorderedEquals(['r1', 'r2']));
+      expect(places.recordings().listSync().whereType<Directory>().length, 1);
+      expect(staging.listSync().map((f) => p.basename(f.path)),
+          ['interrupted.json']);
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 
   test('unchanged downloads and their recording are not rewritten', () async {
@@ -222,32 +227,34 @@ void main() {
     test('${failure.runtimeType} leaves the list and recording details usable',
         () async {
       var requests = 0;
-      final c = createContainer(
-          serverFailure: failure, onServerRequest: () => requests++);
-      c.listen(recordingProvider('r1'), (_, _) {});
-      c.listen(downloadsProvider('r1'), (_, _) {});
-      await c.read(mediaListProvider.future);
-      await c.read(recordingProvider('r1').future);
-      await c.read(downloadsProvider('r1').future);
+      await http.runWithClient(() async {
+        final c = createContainer(
+            serverFailure: failure, onServerRequest: () => requests++);
+        c.listen(recordingProvider('r1'), (_, _) {});
+        c.listen(downloadsProvider('r1'), (_, _) {});
+        await c.read(mediaListProvider.future);
+        await c.read(recordingProvider('r1').future);
+        await c.read(downloadsProvider('r1').future);
 
-      await c.read(mediaListProvider.notifier).refreshFromServer();
-      await c
-          .read(recordingProvider('r1').notifier)
-          .refreshFromServer();
-      await c
-          .read(downloadsProvider('r1').notifier)
-          .refreshFromServer();
-      expect(requests, 3);
-      expect(c.read(mediaListProvider).requireValue.single.id, 'r1');
-      expect(c.read(recordingProvider('r1')).requireValue.title,
-          'Downloaded recording');
-      expect(
-          c
-              .read(downloadsProvider('r1'))
-              .requireValue
-              .single
-              .fullPathMedia,
-          p.join(places.mediaDir, 'local.mp4'));
+        await c.read(mediaListProvider.notifier).refreshFromServer();
+        await c
+            .read(recordingProvider('r1').notifier)
+            .refreshFromServer();
+        await c
+            .read(downloadsProvider('r1').notifier)
+            .refreshFromServer();
+        expect(requests, 3);
+        expect(c.read(mediaListProvider).requireValue.single.id, 'r1');
+        expect(c.read(recordingProvider('r1')).requireValue.title,
+            'Downloaded recording');
+        expect(
+            c
+                .read(downloadsProvider('r1'))
+                .requireValue
+                .single
+                .fullPathMedia,
+            p.join(places.mediaDir, 'local.mp4'));
+      }, () => MockClient((_) async => http.Response('', 404)));
     });
   }
 

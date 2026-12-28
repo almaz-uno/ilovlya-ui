@@ -360,6 +360,9 @@ void main() {
     final getStarted = Completer<void>();
     final releaseGet = Completer<http.Response>();
     final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/recordings/sync') {
+        return http.Response('', 404);
+      }
       if (req.method == 'GET' && req.url.path == '/api/tags') {
         if (!getStarted.isCompleted) getStarted.complete();
         return releaseGet.future;
@@ -453,6 +456,9 @@ void main() {
       if (req.method == 'PUT' && req.url.path == '/api/recordings/r1/tags/t1') {
         return http.Response('', 200);
       }
+      if (req.method == 'GET' && req.url.path == '/api/recordings/sync') {
+        return http.Response('', 404);
+      }
       if (req.method == 'GET' && req.url.path == '/api/tags') {
         return http.Response(
           jsonEncode([
@@ -512,6 +518,9 @@ void main() {
     writeRecording(RecordingInfo(id: 'r1', title: 'Clip 1', tags: const [TagRef(id: 't1', name: 'News')]));
 
     final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/recordings/sync') {
+        return http.Response('', 404);
+      }
       if (req.method == 'GET' && req.url.path == '/api/tags') {
         return http.Response(
           jsonEncode([

@@ -57,7 +57,7 @@ class _RawList extends RawMediaListNotifier {
   Future<List<RecordingInfo>> build() async => _recordings;
 
   @override
-  Future<void> refreshFromServer() async {}
+  Future<void> refreshFromServer({bool force = false}) async {}
 }
 
 class _Tags extends TagsNotifier {

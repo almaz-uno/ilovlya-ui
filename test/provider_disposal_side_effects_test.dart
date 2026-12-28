@@ -7,6 +7,8 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:ilovlya/src/api/api_riverpod.dart';
 import 'package:ilovlya/src/api/directories_riverpod.dart';
 import 'package:ilovlya/src/api/downloads_riverpod.dart';
@@ -194,27 +196,29 @@ void main() {
   test('media list refresh writes its cache after the notifier is disposed', () async {
     final response = Completer<List<RecordingInfo>>();
     final started = Completer<void>();
-    final c = container(
-      overrides: [
-        listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async {
-          started.complete();
-          return response.future;
-        }),
-      ],
-    );
-    addTearDown(c.dispose);
-    final subscription = c.listen(mediaListProvider, (_, _) {});
-    await c.read(mediaListProvider.future);
+    await http.runWithClient(() async {
+      final c = container(
+        overrides: [
+          listRecordingsProvider(0, MediaListNotifier.limit).overrideWith((ref) async {
+            started.complete();
+            return response.future;
+          }),
+        ],
+      );
+      addTearDown(c.dispose);
+      final subscription = c.listen(mediaListProvider, (_, _) {});
+      await c.read(mediaListProvider.future);
 
-    final refresh = c.read(mediaListProvider.notifier).refreshFromServer();
-    await started.future;
-    subscription.close();
-    await Future<void>.delayed(Duration.zero);
-    expect(c.exists(mediaListProvider), isFalse);
-    response.complete([recording(title: 'From server')]);
-    await refresh;
+      final refresh = c.read(mediaListProvider.notifier).refreshFromServer();
+      await started.future;
+      subscription.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(c.exists(mediaListProvider), isFalse);
+      response.complete([recording(title: 'From server')]);
+      await refresh;
 
-    expect(jsonDecode(File(p.join(places.recordings().path, 'r1')).readAsStringSync())['title'], 'From server');
+      expect(jsonDecode(File(p.join(places.recordings().path, 'r1')).readAsStringSync())['title'], 'From server');
+    }, () => MockClient((_) async => http.Response('', 404)));
   });
 
   test('downloads refresh writes its cache after the notifier is disposed', () async {
