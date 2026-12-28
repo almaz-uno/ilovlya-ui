@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../api/api_riverpod.dart';
@@ -16,8 +17,14 @@ import 'manual_devices_store.dart';
 
 part 'cast_providers.g.dart';
 
-/// How often the active Chromecast controller polls `GET_STATUS` while playing.
+/// How often the active Chromecast controller polls `GET_STATUS` while playing or buffering.
 const Duration chromecastStatusPollInterval = Duration(seconds: 5);
+
+/// Short follow-up delay for polling `GET_STATUS` while waiting for `BUFFERING` -> `PLAYING`.
+const Duration chromecastQuickStatusCheckDelay = Duration(seconds: 1);
+
+/// Minimum cooldown between consecutive foreground auto-reconnect attempts to prevent tight loops.
+const Duration _foregroundReconnectCooldown = Duration(seconds: 5);
 
 /// How long an optimistic seek override stays active before falling back to reported time.
 const Duration chromecastPendingSeekTimeout = Duration(seconds: 3);
@@ -151,22 +158,102 @@ ChromecastDevicesView chromecastDevices(Ref ref) {
 class ChromecastSession extends _$ChromecastSession {
   CastClient? _client;
   StreamSubscription<CastClientEvent>? _eventSub;
+  AppLifecycleListener? _lifecycleListener;
   Timer? _pollTimer;
+  Timer? _quickStatusTimer;
   Timer? _pendingSeekTimer;
 
   RecordingInfo? _activeRecording;
   Download? _activeDownload;
   bool _hasConfirmedPlayback = false;
+  bool _isBackgrounded = false;
+  bool _needsReconnectOnResume = false;
+  bool _reconnecting = false;
+  DateTime? _lastForegroundReconnectAt;
   int? _lastWrittenSec;
   String? _lastWrittenRecordingId;
   int _operationSeq = 0;
 
   @override
   ChromecastSessionState build() {
+    try {
+      _lifecycleListener = AppLifecycleListener(
+        onPause: () => unawaited(handleAppLifecycleState(AppLifecycleState.paused)),
+        onHide: () => unawaited(handleAppLifecycleState(AppLifecycleState.hidden)),
+        onResume: () => unawaited(handleAppLifecycleState(AppLifecycleState.resumed)),
+      );
+    } catch (_) {
+      // Pure unit tests without an initialized WidgetsBinding skip OS lifecycle binding.
+    }
     ref.onDispose(() {
+      _lifecycleListener?.dispose();
+      _lifecycleListener = null;
       unawaited(_disposeClient(stopApp: false));
     });
     return const ChromecastSessionState();
+  }
+
+  /// Handles OS foreground/background transitions so sleeping the phone does not
+  /// tear down an active Chromecast session with a spurious `connectionLost` notice.
+  @visibleForTesting
+  Future<void> handleAppLifecycleState(AppLifecycleState lifecycleState) async {
+    if (!ref.mounted) {
+      return;
+    }
+
+    switch (lifecycleState) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        if (_isBackgrounded) {
+          return;
+        }
+        _isBackgrounded = true;
+        _stopPolling();
+        _cancelQuickStatusCheck();
+        _client?.pauseHeartbeat();
+        if (state.isConnected) {
+          unawaited(_flushCurrentPosition(finished: false));
+        }
+
+      case AppLifecycleState.resumed:
+        final wasBackgrounded = _isBackgrounded;
+        _isBackgrounded = false;
+        if (!state.isConnected || state.device == null) {
+          _needsReconnectOnResume = false;
+          return;
+        }
+
+        final client = _client;
+        if (_needsReconnectOnResume || client == null || client.isClosed) {
+          _needsReconnectOnResume = false;
+          await _reconnectAndRejoin(isResume: true);
+          return;
+        }
+
+        if (wasBackgrounded) {
+          client.resumeHeartbeat();
+        }
+        try {
+          await client.requestMediaStatus();
+        } catch (e, st) {
+          AppLoggers.cast.d('Chromecast resume probe failed; reconnecting', error: e, stackTrace: st);
+          if (ref.mounted && state.isConnected) {
+            await _reconnectAndRejoin(isResume: true);
+          }
+          return;
+        }
+
+        if (ref.mounted && state.isConnected && _shouldPollPhase(state.phase)) {
+          _startPolling();
+          if (state.phase == CastPlaybackPhase.buffering || state.phase == CastPlaybackPhase.loading) {
+            _scheduleQuickStatusCheck();
+          }
+        }
+
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
   }
 
   /// Connects (or reuses the existing connection to [device]) and casts [recording]/[download].
@@ -177,6 +264,8 @@ class ChromecastSession extends _$ChromecastSession {
     required Duration startPosition,
   }) async {
     final opId = ++_operationSeq;
+    _needsReconnectOnResume = false;
+    _lastForegroundReconnectAt = null;
     final clock = ref.read(castClockProvider);
 
     // Flush progress of any previous recording before switching.
@@ -224,7 +313,12 @@ class ChromecastSession extends _$ChromecastSession {
 
       final client = CastClient(transport: transport, clock: clock);
       _client = client;
-      _eventSub = client.events.listen(_onClientEvent);
+      _eventSub = client.events.listen((event) {
+        if (!identical(_client, client)) {
+          return;
+        }
+        _onClientEvent(event);
+      });
 
       try {
         await client.connect(timeout: defaultCastConnectTimeout);
@@ -297,10 +391,18 @@ class ChromecastSession extends _$ChromecastSession {
         thumbnailUrl: recording.thumbnailUrl,
         currentTime: initialStart.inSeconds.toDouble(),
       );
+      if (ref.mounted &&
+          _operationSeq == opId &&
+          !_isBackgrounded &&
+          (state.phase == CastPlaybackPhase.loading || state.phase == CastPlaybackPhase.buffering)) {
+        _startPolling();
+        _scheduleQuickStatusCheck();
+      }
     } catch (e, st) {
       AppLoggers.cast.w('Chromecast LOAD failed for ${recording.id}', error: e, stackTrace: st);
       if (!ref.mounted || _operationSeq != opId) return;
       _stopPolling();
+      _cancelQuickStatusCheck();
       if (state.isConnected && state.error == null) {
         state = state.copyWith(
           phase: CastPlaybackPhase.error,
@@ -320,6 +422,11 @@ class ChromecastSession extends _$ChromecastSession {
     }
     if (state.phase == CastPlaybackPhase.playing) {
       await pause();
+    } else if (state.phase == CastPlaybackPhase.buffering) {
+      if (client.mediaSessionId != null) {
+        await pause();
+      }
+      await _safeRequestMediaStatus(client);
     } else if (state.phase == CastPlaybackPhase.paused) {
       await play();
     } else if (state.phase == CastPlaybackPhase.idle && _activeRecording != null && _activeDownload != null && state.device != null) {
@@ -449,8 +556,10 @@ class ChromecastSession extends _$ChromecastSession {
   /// control at the returned final position.
   Future<Duration?> stopCasting() async {
     _stopPolling();
+    _cancelQuickStatusCheck();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
+    _needsReconnectOnResume = false;
 
     final last = await _flushCurrentPosition(finished: false);
     final client = _client;
@@ -487,8 +596,11 @@ class ChromecastSession extends _$ChromecastSession {
   Future<Duration?> disconnect() async {
     ++_operationSeq;
     _stopPolling();
+    _cancelQuickStatusCheck();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
+    _needsReconnectOnResume = false;
+    _lastForegroundReconnectAt = null;
 
     final last = await _flushCurrentPosition(finished: false);
     await _disposeClient(stopApp: true);
@@ -532,6 +644,7 @@ class ChromecastSession extends _$ChromecastSession {
         switch (playerState) {
           case 'PLAYING':
             _hasConfirmedPlayback = true;
+            _cancelQuickStatusCheck();
             state = state.copyWith(
               phase: CastPlaybackPhase.playing,
               position: reportedPos,
@@ -540,12 +653,15 @@ class ChromecastSession extends _$ChromecastSession {
               duration: reportedDur,
               clearError: true,
             );
-            _startPolling();
+            if (!_isBackgrounded) {
+              _startPolling();
+            }
             unawaited(_writePositionForActive(reportedPos, finished: false, force: false));
 
           case 'PAUSED':
             _hasConfirmedPlayback = true;
             _stopPolling();
+            _cancelQuickStatusCheck();
             state = state.copyWith(
               phase: CastPlaybackPhase.paused,
               position: reportedPos,
@@ -557,8 +673,8 @@ class ChromecastSession extends _$ChromecastSession {
             unawaited(_writePositionForActive(reportedPos, finished: false, force: true));
 
           case 'BUFFERING':
-            // Do not mark confirmed playback or interpolate while buffering.
-            _stopPolling();
+            // Do not mark confirmed playback or interpolate while buffering,
+            // but keep polling GET_STATUS so we never miss the transition to PLAYING.
             state = state.copyWith(
               phase: CastPlaybackPhase.buffering,
               position: _hasConfirmedPlayback ? reportedPos : state.position,
@@ -567,9 +683,14 @@ class ChromecastSession extends _$ChromecastSession {
               duration: reportedDur,
               clearError: true,
             );
+            if (!_isBackgrounded) {
+              _startPolling();
+              _scheduleQuickStatusCheck();
+            }
 
           default: // IDLE
             _stopPolling();
+            _cancelQuickStatusCheck();
             if (idleReason == 'FINISHED') {
               final finalPos = reportedDur > Duration.zero ? reportedDur : state.interpolatedPosition(clock());
               final autoViewed = ref.read(settingsProvider).value?.autoViewed ?? false;
@@ -595,6 +716,7 @@ class ChromecastSession extends _$ChromecastSession {
 
       case CastMediaErrorEvent(:final kind, :final reason):
         _stopPolling();
+        _cancelQuickStatusCheck();
         _pendingSeekTimer?.cancel();
         _pendingSeekTimer = null;
         state = state.copyWith(
@@ -606,19 +728,207 @@ class ChromecastSession extends _$ChromecastSession {
 
       case CastDisconnectedEvent(:final error):
         _stopPolling();
+        _cancelQuickStatusCheck();
         _pendingSeekTimer?.cancel();
         _pendingSeekTimer = null;
         if (error != null) {
+          if (error == CastErrorKind.connectionLost && state.isConnected && state.device != null) {
+            if (_isBackgrounded) {
+              // The OS likely suspended our TLS socket while the TV keeps playing.
+              // Keep the session bound and transparently rejoin on AppLifecycleState.resumed.
+              unawaited(_flushCurrentPosition(finished: false));
+              _detachClientReferences();
+              _needsReconnectOnResume = true;
+              return;
+            }
+            if (_reconnecting) {
+              return;
+            }
+            final clock = ref.read(castClockProvider);
+            final lastAttempt = _lastForegroundReconnectAt;
+            final cooldownElapsed =
+                lastAttempt == null || clock().difference(lastAttempt) >= _foregroundReconnectCooldown;
+            if (cooldownElapsed) {
+              _lastForegroundReconnectAt = clock();
+              _detachClientReferences();
+              unawaited(_reconnectAndRejoin(isResume: false));
+              return;
+            }
+          }
           unawaited(_flushCurrentPosition(finished: false));
-          _client = null;
-          _eventSub = null;
-          _activeRecording = null;
-          _activeDownload = null;
-          _hasConfirmedPlayback = false;
-          _lastWrittenSec = null;
-          _lastWrittenRecordingId = null;
+          _detachClientReferences();
+          _clearActiveMedia();
           _setDisconnectedWithNotice(error);
         }
+    }
+  }
+
+  Future<void> _reconnectAndRejoin({required bool isResume}) async {
+    if (_reconnecting || !ref.mounted) {
+      return;
+    }
+    final device = state.device;
+    if (!state.isConnected || device == null) {
+      return;
+    }
+
+    _reconnecting = true;
+    final opId = ++_operationSeq;
+    final clock = ref.read(castClockProvider);
+
+    try {
+      await _disposeClient(stopApp: false);
+      if (!ref.mounted || _operationSeq != opId || !state.isConnected) {
+        return;
+      }
+
+      final CastTransport transport;
+      try {
+        final connect = ref.read(castTransportConnectorProvider);
+        transport = await connect(device.host, device.port, timeout: defaultCastConnectTimeout);
+      } catch (e, st) {
+        AppLoggers.cast.w('Chromecast reconnect transport failed for ${device.endpointKey}', error: e, stackTrace: st);
+        if (!ref.mounted || _operationSeq != opId) return;
+        if (_isBackgrounded) {
+          _needsReconnectOnResume = true;
+          return;
+        }
+        await _flushCurrentPosition(finished: false);
+        _clearActiveMedia();
+        _setDisconnectedWithNotice(CastErrorKind.connectionLost);
+        return;
+      }
+
+      if (!ref.mounted || _operationSeq != opId) {
+        await transport.close();
+        return;
+      }
+
+      final client = CastClient(transport: transport, clock: clock);
+      _client = client;
+      _eventSub = client.events.listen((event) {
+        if (!identical(_client, client)) {
+          return;
+        }
+        _onClientEvent(event);
+      });
+
+      try {
+        await client.connect(timeout: defaultCastConnectTimeout);
+      } catch (e, st) {
+        AppLoggers.cast.w('Chromecast reconnect handshake failed for ${device.endpointKey}', error: e, stackTrace: st);
+        await _disposeClient(stopApp: false);
+        if (!ref.mounted || _operationSeq != opId) return;
+        if (_isBackgrounded) {
+          _needsReconnectOnResume = true;
+          return;
+        }
+        await _flushCurrentPosition(finished: false);
+        _clearActiveMedia();
+        _setDisconnectedWithNotice(CastErrorKind.connectionLost);
+        return;
+      }
+
+      if (!ref.mounted || _operationSeq != opId) {
+        return;
+      }
+
+      if (client.volume != null) {
+        state = state.copyWith(volume: client.volume, clearError: true);
+      }
+
+      if (!client.hasRunningDefaultReceiver) {
+        final hadActivePlayback = _activeRecording != null && state.phase != CastPlaybackPhase.idle;
+        await _flushCurrentPosition(finished: false);
+        await _disposeClient(stopApp: false);
+        if (!ref.mounted || _operationSeq != opId) return;
+        _clearActiveMedia();
+        if (hadActivePlayback) {
+          _setDisconnectedWithNotice(CastErrorKind.takenOver);
+        } else {
+          state = ChromecastSessionState(terminalNoticeSeq: state.terminalNoticeSeq);
+        }
+        return;
+      }
+
+      try {
+        final joined = await client.joinDefaultReceiverIfRunning(
+          expectedContentUrl: _activeDownload?.url,
+        );
+        if (!joined) {
+          final hadActivePlayback = _activeRecording != null && state.phase != CastPlaybackPhase.idle;
+          await _flushCurrentPosition(finished: false);
+          await _disposeClient(stopApp: false);
+          if (!ref.mounted || _operationSeq != opId) return;
+          _clearActiveMedia();
+          if (hadActivePlayback) {
+            _setDisconnectedWithNotice(CastErrorKind.takenOver);
+          } else {
+            state = ChromecastSessionState(terminalNoticeSeq: state.terminalNoticeSeq);
+          }
+          return;
+        }
+      } catch (e, st) {
+        AppLoggers.cast.w('Chromecast rejoin failed for ${device.endpointKey}', error: e, stackTrace: st);
+        await _disposeClient(stopApp: false);
+        if (!ref.mounted || _operationSeq != opId) return;
+        if (_isBackgrounded) {
+          _needsReconnectOnResume = true;
+          return;
+        }
+        await _flushCurrentPosition(finished: false);
+        _clearActiveMedia();
+        _setDisconnectedWithNotice(CastErrorKind.connectionLost);
+        return;
+      }
+
+      if (!ref.mounted || _operationSeq != opId || !state.isConnected) {
+        return;
+      }
+
+      if (_isBackgrounded) {
+        client.pauseHeartbeat();
+        return;
+      }
+
+      if (isResume) {
+        _lastForegroundReconnectAt = null;
+      }
+      if (_shouldPollPhase(state.phase)) {
+        _startPolling();
+        if (state.phase == CastPlaybackPhase.buffering || state.phase == CastPlaybackPhase.loading) {
+          _scheduleQuickStatusCheck();
+        }
+      }
+    } finally {
+      _reconnecting = false;
+    }
+  }
+
+  void _detachClientReferences() {
+    final sub = _eventSub;
+    _eventSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    _client?.cancelTimers();
+    _client = null;
+  }
+
+  void _clearActiveMedia() {
+    _activeRecording = null;
+    _activeDownload = null;
+    _hasConfirmedPlayback = false;
+    _needsReconnectOnResume = false;
+    _lastWrittenSec = null;
+    _lastWrittenRecordingId = null;
+  }
+
+  Future<void> _safeRequestMediaStatus(CastClient client) async {
+    try {
+      await client.requestMediaStatus();
+    } catch (e, st) {
+      AppLoggers.cast.d('Chromecast GET_STATUS failed', error: e, stackTrace: st);
     }
   }
 
@@ -629,6 +939,12 @@ class ChromecastSession extends _$ChromecastSession {
     );
   }
 
+  bool _shouldPollPhase(CastPlaybackPhase phase) {
+    return phase == CastPlaybackPhase.playing ||
+        phase == CastPlaybackPhase.buffering ||
+        phase == CastPlaybackPhase.loading;
+  }
+
   void _startPolling() {
     if (_pollTimer != null) {
       return;
@@ -636,17 +952,45 @@ class ChromecastSession extends _$ChromecastSession {
     final period = ref.read(castPollIntervalProvider);
     _pollTimer = Timer.periodic(period, (_) {
       final client = _client;
-      if (client == null || client.isClosed || state.phase != CastPlaybackPhase.playing) {
+      if (!ref.mounted ||
+          _isBackgrounded ||
+          client == null ||
+          client.isClosed ||
+          !_shouldPollPhase(state.phase)) {
         _stopPolling();
         return;
       }
-      unawaited(client.requestMediaStatus());
+      unawaited(_safeRequestMediaStatus(client));
     });
   }
 
   void _stopPolling() {
     _pollTimer?.cancel();
     _pollTimer = null;
+  }
+
+  void _scheduleQuickStatusCheck() {
+    if (_quickStatusTimer != null) {
+      return;
+    }
+    final period = ref.read(castPollIntervalProvider);
+    final delay = period < chromecastQuickStatusCheckDelay ? period : chromecastQuickStatusCheckDelay;
+    _quickStatusTimer = Timer(delay, () {
+      _quickStatusTimer = null;
+      final client = _client;
+      if (!ref.mounted || _isBackgrounded || client == null || client.isClosed) {
+        return;
+      }
+      if (state.phase != CastPlaybackPhase.buffering && state.phase != CastPlaybackPhase.loading) {
+        return;
+      }
+      unawaited(_safeRequestMediaStatus(client));
+    });
+  }
+
+  void _cancelQuickStatusCheck() {
+    _quickStatusTimer?.cancel();
+    _quickStatusTimer = null;
   }
 
   void _armPendingSeekTimer() {
@@ -722,6 +1066,7 @@ class ChromecastSession extends _$ChromecastSession {
 
   Future<void> _disposeClient({required bool stopApp}) async {
     _stopPolling();
+    _cancelQuickStatusCheck();
     _pendingSeekTimer?.cancel();
     _pendingSeekTimer = null;
     final client = _client;

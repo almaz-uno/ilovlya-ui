@@ -146,6 +146,7 @@ class CastClient {
   int _requestIdSeq = 0;
   bool _started = false;
   bool _closed = false;
+  bool _heartbeatPaused = false;
 
   String? _appSessionId;
   String? _transportId;
@@ -164,6 +165,7 @@ class CastClient {
   bool get isClosed => _closed;
   String? get appSessionId => _appSessionId;
   String? get transportId => _transportId;
+  bool get hasRunningDefaultReceiver => _transportId != null && _appSessionId != null;
   int? get mediaSessionId => _mediaSessionId;
   CastVolume? get volume => _volume;
 
@@ -258,6 +260,39 @@ class CastClient {
     }
     await _sendJson(tid, castNamespaceConnection, {'type': 'CONNECT'});
     _expectingApp = true;
+  }
+
+  /// Joins an already-running Default Media Receiver (`CC1AD845`) without launching a new
+  /// instance, and requests its current `MEDIA_STATUS`.
+  ///
+  /// Returns `false` if `CC1AD845` is not currently running on the receiver.
+  Future<bool> joinDefaultReceiverIfRunning({String? expectedContentUrl}) async {
+    _ensureOpen();
+    final tid = _transportId;
+    if (tid == null || _appSessionId == null) {
+      return false;
+    }
+    _expectedContentUrl = expectedContentUrl;
+    await _sendJson(tid, castNamespaceConnection, {'type': 'CONNECT'});
+    _expectingApp = true;
+    await requestMediaStatus();
+    return true;
+  }
+
+  /// Suspends heartbeat and liveness watchdog timers while the host OS puts the app to sleep.
+  void pauseHeartbeat() {
+    _heartbeatPaused = true;
+    cancelTimers();
+  }
+
+  /// Resumes heartbeat and liveness watchdog timers after returning from background/sleep.
+  void resumeHeartbeat() {
+    _heartbeatPaused = false;
+    if (_closed || !_started) {
+      return;
+    }
+    _lastInboundAt = _clock();
+    _startHeartbeat();
   }
 
   /// Loads [contentUrl] into the active Default Media Receiver starting at [currentTime] seconds.
@@ -526,7 +561,9 @@ class CastClient {
       return;
     }
     _lastInboundAt = _clock();
-    _resetWatchdog();
+    if (!_heartbeatPaused) {
+      _resetWatchdog();
+    }
 
     final json = message.decodeJsonPayload();
     if (json == null) {
@@ -722,7 +759,8 @@ class CastClient {
     // While a LOAD is in flight, ignore unsolicited events from a previous mediaSessionId.
     if (_pendingLoadRequestId != null) {
       final isCorrelated = requestId == _pendingLoadRequestId;
-      final matchesExpectedContent = contentId != null && contentId == _expectedContentUrl;
+      final matchesExpectedContent =
+          contentId != null && _expectedContentUrl != null && _contentUrlsMatch(contentId, _expectedContentUrl!);
       if (!isCorrelated && !matchesExpectedContent) {
         return;
       }
@@ -742,14 +780,14 @@ class CastClient {
       }
       return;
     } else if (_mediaSessionId == null && msid != null) {
-      if (_expectedContentUrl != null && contentId != null && contentId != _expectedContentUrl) {
+      if (_expectedContentUrl != null && contentId != null && !_contentUrlsMatch(contentId, _expectedContentUrl!)) {
         _handleDisconnect(CastErrorKind.takenOver);
         return;
       }
       _mediaSessionId = msid;
     }
 
-    if (_expectedContentUrl != null && contentId != null && contentId != _expectedContentUrl) {
+    if (_expectedContentUrl != null && contentId != null && !_contentUrlsMatch(contentId, _expectedContentUrl!)) {
       _handleDisconnect(CastErrorKind.takenOver);
       return;
     }
@@ -797,6 +835,17 @@ class CastClient {
         contentId: contentId,
       ),
     );
+  }
+
+  bool _contentUrlsMatch(String a, String b) {
+    if (a == b) {
+      return true;
+    }
+    try {
+      return Uri.decodeFull(a) == Uri.decodeFull(b);
+    } catch (_) {
+      return false;
+    }
   }
 
   void _completeLoadError(Object error) {
