@@ -80,7 +80,7 @@ final class RawMediaListNotifierProvider
         argument: null,
         retry: null,
         name: r'rawMediaListProvider',
-        isAutoDispose: true,
+        isAutoDispose: false,
         dependencies: null,
         $allTransitiveDependencies: null,
       );
@@ -94,7 +94,7 @@ final class RawMediaListNotifierProvider
 }
 
 String _$rawMediaListNotifierHash() =>
-    r'5b3707787605b8e3706c9bbaed59b00c15584679';
+    r'57785546a83f51a2f1e2d13524200ba51b0658b3';
 
 /// Cached unfiltered source of recordings. Decouples disk/Web I/O from
 /// reactive in-memory filtering in [MediaListNotifier].
@@ -197,7 +197,7 @@ final class MediaListNotifierProvider
   MediaListNotifier create() => MediaListNotifier();
 }
 
-String _$mediaListNotifierHash() => r'765cfe07816f00d5a82fd72c1dbc94bf17d6e077';
+String _$mediaListNotifierHash() => r'f5e0bc80a84aaff1a137afee0b538625227d2110';
 
 /// Pure in-memory filtered and sorted projection of [rawMediaListProvider].
 

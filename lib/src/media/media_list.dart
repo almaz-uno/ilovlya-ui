@@ -122,7 +122,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
     // that were not polled just before — the settings have loaded, the server URL or the token has changed, a refusal
     // has been lifted — the list is pulled at once; the tenant follows, the build watching it only while it may poll.
     ref.listenManual(serverAccessProvider.select((a) => a.canPoll ? (a.serverUrl, a.token) : null), (previous, polled) {
-      if (polled != null && polled != previous) _refreshList();
+      if (polled != null && polled != previous) _refreshList(force: previous != null);
     }, fireImmediately: true);
 
     _updatePullSubs = Stream.periodic(_updatePullPeriod).listen((event) {
@@ -139,9 +139,9 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
   /// Refreshes the list from the server; the returned future never completes with an error.
   /// The error is already logged by [MediaListNotifier], so it is only noted here to keep it
   /// from escaping as an unhandled exception. The next periodic pull retries.
-  Future<void> _refreshList() async {
+  Future<void> _refreshList({bool force = false}) async {
     try {
-      await ref.read(mediaListProvider.notifier).refreshFromServer();
+      await ref.read(mediaListProvider.notifier).refreshFromServer(force: force);
     } catch (e) {
       AppLoggers.ui.w('Media list refresh failed: $e');
     }
@@ -318,7 +318,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
       actions: <Type, Action<Intent>>{
           RefreshIntent: CallbackAction<RefreshIntent>(
             onInvoke: (intent) {
-              _refreshList();
+              _refreshList(force: true);
               return null;
             },
           ),
@@ -404,7 +404,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                   IconButton(
                       icon: const Icon(Icons.refresh),
                       tooltip: AppLocalizations.of(context)!.refreshList,
-                      onPressed: _refreshList),
+                      onPressed: () => _refreshList(force: true)),
                   PopupMenuButton<String>(
                       tooltip: AppLocalizations.of(context)!.moreOptions,
                       icon: Badge(
@@ -478,7 +478,7 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
                   MediaFilterBar(onClearSearch: _clearSearchInput),
                   Expanded(
                     child: RefreshIndicator(
-                      onRefresh: _refreshList,
+                      onRefresh: () => _refreshList(force: true),
                       child: Stack(
                         children: [
                           if (mediaList.isLoading) const LinearProgressIndicator(),

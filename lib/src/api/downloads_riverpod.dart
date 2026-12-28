@@ -12,6 +12,7 @@ import '../utils/logger_provider.dart';
 import 'api_riverpod.dart';
 import 'directories_riverpod.dart';
 import 'local_download_task_riverpod.dart';
+import 'media_list_riverpod.dart';
 import 'recording_riverpod.dart';
 import 'local_json.dart';
 
@@ -161,6 +162,9 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     });
     if (ref.mounted) state = AsyncValue.data(newDownloads);
     container.invalidate(recordingProvider(recordingId));
+    if (container.exists(rawMediaListProvider)) {
+      await container.read(rawMediaListProvider.notifier).refreshLocalFileFlags();
+    }
   }
 
   Future<void> refreshFromServer() async {

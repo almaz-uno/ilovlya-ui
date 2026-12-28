@@ -88,15 +88,17 @@ class RecordingNotifier extends _$RecordingNotifier {
   ///
   /// When [shouldCommit] is provided (periodic 3 s poll ticks), it is evaluated
   /// after the HTTP response arrives and before writing `<dataDir>/recordings/<id>`,
-  /// updating [state], or invalidating [rawMediaListProvider]. Returning `false`
+  /// updating [state], or upserting into [rawMediaListProvider]. Returning `false`
   /// discards the stale response completely.
   Future<void> refreshFromServer({bool Function()? shouldCommit}) async {
     final container = ref.container;
+    RecordingInfo? updated;
     if (!UniversalPlatform.isWeb) {
       try {
         final newRecording = await _pullFromServer(shouldCommit: shouldCommit);
         if (shouldCommit != null && !shouldCommit()) return;
         if (newRecording == null) return;
+        updated = newRecording;
         if (ref.mounted) state = AsyncValue.data(newRecording);
       } catch (_) {
         // The pull already logged the error. The local recording stays usable.
@@ -106,13 +108,20 @@ class RecordingNotifier extends _$RecordingNotifier {
       try {
         final newRecording = await container.refresh(getRecordingProvider(recordingId).future);
         if (shouldCommit != null && !shouldCommit()) return;
+        updated = newRecording;
         if (ref.mounted) state = AsyncValue.data(newRecording);
       } catch (_) {
         if (shouldCommit != null && !shouldCommit()) return;
       }
     }
-    // Synchronize the unfiltered library cache.
-    container.invalidate(rawMediaListProvider);
+    // Synchronize the unfiltered library cache in O(1) without invalidating
+    // RawMediaListNotifier or re-reading all recordings from disk.
+    if (updated != null && container.exists(rawMediaListProvider)) {
+      await container.read(rawMediaListProvider.notifier).upsertLocalRecording(
+            updated,
+            persistToDisk: false,
+          );
+    }
   }
 
   /// Updates the in-memory recording snapshot immediately after a local mutation
@@ -128,17 +137,26 @@ class RecordingNotifier extends _$RecordingNotifier {
     final stopwatch = Stopwatch()..start();
 
     try {
+      final container = ref.container;
       final sp = await ref.watch(storePlacesProvider.future);
 
       final recordingFile = File(p.join(sp.recordings().path, recordingId));
 
+      RecordingInfo? updated;
       await updateLocalJson(recordingFile, (json) {
         final recording = RecordingInfo.fromJson(json);
         if (position != null) recording.position = position.inSeconds;
         recording.seenAt = finished ? (recording.seenAt ?? DateTime.now()) : null;
         recording.updatedAt = DateTime.now();
+        updated = recording;
         return recording.toJson();
       });
+      if (updated != null && container.exists(rawMediaListProvider)) {
+        await container.read(rawMediaListProvider.notifier).upsertLocalRecording(
+              updated!,
+              persistToDisk: false,
+            );
+      }
     } catch (e, s) {
       AppLoggers.media.e('Failed to put position for recording', error: e, stackTrace: s);
     } finally {

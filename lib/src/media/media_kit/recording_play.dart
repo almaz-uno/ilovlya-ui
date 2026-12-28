@@ -753,7 +753,19 @@ class _RecordingViewMediaKitHandlerState extends ConsumerState<RecordingViewMedi
         Future.delayed(const Duration(milliseconds: 350), () {
           if (thumbnails != null) unawaited(thumbnails.captureLast());
           container.invalidate(recordingProvider(recId));
-          container.invalidate(rawMediaListProvider);
+          unawaited(() async {
+            try {
+              final rec = await container.read(recordingProvider(recId).future);
+              if (container.exists(rawMediaListProvider)) {
+                await container.read(rawMediaListProvider.notifier).upsertLocalRecording(
+                      rec,
+                      persistToDisk: false,
+                    );
+              }
+            } catch (_) {
+              // Best-effort sync of the updated recording into the list cache.
+            }
+          }());
         });
       },
       child: Scaffold(

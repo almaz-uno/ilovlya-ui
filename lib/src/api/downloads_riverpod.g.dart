@@ -50,7 +50,7 @@ final class DownloadsNotifierProvider
   }
 }
 
-String _$downloadsNotifierHash() => r'ec529b87c75c483d36386511a63c2acbdcbc7713';
+String _$downloadsNotifierHash() => r'733c7fb2022378a83e5bd856dd19be73b117206e';
 
 final class DownloadsNotifierFamily extends $Family
     with

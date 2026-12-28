@@ -17,6 +17,8 @@ import 'api_riverpod.dart';
 import 'directories_riverpod.dart';
 import 'exceptions.dart';
 import 'local_json.dart';
+import 'media_sync_api.dart';
+import 'media_sync_store.dart';
 import 'recording_riverpod.dart';
 import 'tags_riverpod.dart';
 
@@ -27,9 +29,15 @@ part 'media_list_riverpod.g.dart';
 bool Function() isMediaListWebPlatform = () => UniversalPlatform.isWeb;
 
 /// Optional test hook invoked whenever [RawMediaListNotifier] reads recordings
-/// from disk, used to verify zero disk reads on filter/search updates.
+/// from disk, used to verify zero disk reads on filter/search updates and
+/// after incremental server pulls.
 @visibleForTesting
 void Function()? onMediaListDiskRead;
+
+/// Optional test hook invoked whenever [RawMediaListNotifier] writes a
+/// recording JSON file to disk, used to verify exact delta disk write counts.
+@visibleForTesting
+void Function(String recordingId)? onMediaListDiskWrite;
 
 const Object _filterSentinel = Object();
 
@@ -209,16 +217,124 @@ class MediaListFilterNotifier extends _$MediaListFilterNotifier {
 
 /// Cached unfiltered source of recordings. Decouples disk/Web I/O from
 /// reactive in-memory filtering in [MediaListNotifier].
-@riverpod
+@Riverpod(keepAlive: true)
 class RawMediaListNotifier extends _$RawMediaListNotifier {
   static const limit = MediaListNotifier.limit;
+  static const _coldStartFirstPageLimit = 50;
+  static const _syncPageLimit = 500;
+
+  Future<void>? _inFlightSync;
+  bool _pendingForcedRefresh = false;
+  bool _syncSupported = true;
+  bool _webInitialSyncDone = false;
+  String? _activeScopeKey;
+  Map<String, RecordingInfo> _recordingsById = <String, RecordingInfo>{};
+  int _resetGeneration = 0;
 
   @override
   Future<List<RecordingInfo>> build() async {
+    // Invalidate synchronously whenever serverUrl or token changes (never on
+    // filter/sort/theme toggles, and never on initial AsyncLoading -> AsyncData).
+    ref.listen(settingsProvider, (previous, next) {
+      final prevVal = previous?.value;
+      final nextVal = next.value;
+      if (prevVal == null || nextVal == null) return;
+      if (prevVal.serverUrl != nextVal.serverUrl || prevVal.token != nextVal.token) {
+        ref.invalidateSelf();
+      }
+    });
+
+    final loadedSettings = await ref.read(settingsProvider.future);
+    if (!ref.mounted) return const [];
+    final auth = (serverUrl: loadedSettings.serverUrl, token: loadedSettings.token);
+    if (!ref.mounted) return const [];
+
+    final scopeKey = computeMediaSyncScopeKey(auth.serverUrl, auth.token);
+    final store = ref.read(mediaSyncStoreProvider);
+    final storedState = await store.loadAny();
+    if (!ref.mounted) return const [];
+
+    final scopeChanged = (_activeScopeKey != null && _activeScopeKey != scopeKey) ||
+        (storedState != null && storedState.scopeKey != scopeKey);
+
+    if (scopeChanged) {
+      _resetGeneration++;
+      _syncSupported = true;
+      _webInitialSyncDone = false;
+      _recordingsById = <String, RecordingInfo>{};
+      await store.clear();
+      if (!isMediaListWebPlatform()) {
+        final sp = await ref.read(storePlacesProvider.future);
+        if (!ref.mounted) return const [];
+        _wipeRecordingsDir(sp);
+      }
+    }
+    _activeScopeKey = scopeKey;
+
     if (isMediaListWebPlatform()) {
-      return _fromWeb();
+      return _fromWeb(scopeKey);
     }
     return _fromDisk();
+  }
+
+  bool _sameRecordingJson(RecordingInfo a, RecordingInfo b) =>
+      jsonEncode(a.toJson()) == jsonEncode(b.toJson());
+
+  Set<String> _listMediaFileNames(StorePlaces? sp) {
+    if (sp == null || sp.mediaDir.isEmpty) return const <String>{};
+    final mediaDir = sp.media();
+    if (!mediaDir.existsSync()) return const <String>{};
+    return mediaDir.listSync().whereType<File>().map((file) => p.basename(file.path)).toSet();
+  }
+
+  bool _hasAnyRecordingFilesOnDisk(StorePlaces sp) {
+    if (sp.dataDir.isEmpty) return false;
+    final recordingsDir = sp.recordings();
+    if (!recordingsDir.existsSync()) return false;
+    for (final entity in recordingsDir.listSync()) {
+      if (entity is File) return true;
+    }
+    return false;
+  }
+
+  void _wipeRecordingsDir(StorePlaces sp) {
+    if (sp.dataDir.isEmpty) return;
+    final recordingsDir = sp.recordings();
+    if (!recordingsDir.existsSync()) return;
+    for (final entity in recordingsDir.listSync()) {
+      try {
+        entity.deleteSync(recursive: true);
+      } catch (e, s) {
+        AppLoggers.media.w('Failed to delete stale recording cache ${entity.path}', error: e, stackTrace: s);
+      }
+    }
+  }
+
+  void _pruneStaleRecordingFiles(StorePlaces sp, Set<String> seenIds) {
+    if (sp.dataDir.isEmpty) return;
+    final recordingsDir = sp.recordings();
+    if (!recordingsDir.existsSync()) return;
+    for (final entity in recordingsDir.listSync()) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (!seenIds.contains(name)) {
+        try {
+          entity.deleteSync();
+        } catch (e, s) {
+          AppLoggers.media.w('Failed to prune removed recording ${entity.path}', error: e, stackTrace: s);
+        }
+      }
+    }
+  }
+
+  Future<void> _writeRecordingToDisk(StorePlaces sp, RecordingInfo recording) async {
+    if (sp.dataDir.isEmpty) return;
+    onMediaListDiskWrite?.call(recording.id);
+    await writeLocalJson(
+      File(p.join(sp.recordings().path, recording.id)),
+      recording.toJson(),
+      flush: false,
+    );
   }
 
   Future<List<RecordingInfo>> _fromDisk() async {
@@ -226,7 +342,9 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     try {
       final sp = await ref.watch(storePlacesProvider.future);
       if (!ref.mounted) return const [];
-      return _readAllFromDisk(sp);
+      final recordings = _readAllFromDisk(sp);
+      _recordingsById = {for (final r in recordings) r.id: r};
+      return _recordingsById.values.toList();
     } catch (e, s) {
       AppLoggers.media.e('Failed to load recordings from disk', error: e, stackTrace: s);
       rethrow;
@@ -239,12 +357,9 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     if (sp.dataDir.isEmpty) return const [];
     onMediaListDiskRead?.call();
     final recordingsDir = sp.recordings();
-    final mediaDir = sp.media();
     final recordings = <RecordingInfo>[];
     final list = recordingsDir.existsSync() ? recordingsDir.listSync() : <FileSystemEntity>[];
-    final mediaNames = mediaDir.existsSync()
-        ? mediaDir.listSync().whereType<File>().map((file) => p.basename(file.path)).toSet()
-        : <String>{};
+    final mediaNames = _listMediaFileNames(sp);
 
     for (final entity in list) {
       if (entity is! File) continue;
@@ -260,108 +375,344 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     return recordings;
   }
 
-  Future<List<RecordingInfo>> _fromWeb() async {
+  /// Web startup uses the same progressive cold-start sync as native: page 1
+  /// (`limit=50`) resolves [build] immediately so the newest recordings render
+  /// right away, while remaining pages (`limit=500`) backfill in the background
+  /// under the single-flight guard [_inFlightSync].
+  Future<List<RecordingInfo>> _fromWeb(String scopeKey) async {
     final stopwatch = Stopwatch()..start();
+    final container = ref.container;
+    final store = container.read(mediaSyncStoreProvider);
+    final tagsNotifier = container.read(tagsProvider.notifier);
+    final startTagEpoch = tagsNotifier.currentMutationEpoch();
+    final startGeneration = _resetGeneration;
+
+    bool isTagsEpochFresh() =>
+        tagsNotifier.currentMutationEpoch() == startTagEpoch &&
+        !tagsNotifier.hasInFlightMutation() &&
+        _resetGeneration == startGeneration &&
+        _activeScopeKey == scopeKey;
+
+    final syncCompleter = Completer<void>();
+    _inFlightSync = syncCompleter.future;
+    var handedOffToBackfill = false;
+
     try {
-      // Watch only serverUrl and token so filter/sort toggles never re-fetch.
-      await ref.watch(
-        settingsProvider.selectAsync((s) => (serverUrl: s.serverUrl, token: s.token)),
-      );
-      if (!ref.mounted) return const [];
-      return await ref.read(listRecordingsProvider(0, limit).future);
+      if (!_syncSupported) {
+        final list = await container.read(listRecordingsProvider(0, limit).future);
+        if (list.any((r) => r.id.isEmpty)) {
+          throw const FormatException('Server recording has no ID');
+        }
+        _recordingsById = {for (final r in list) r.id: r};
+        _webInitialSyncDone = true;
+        return _recordingsById.values.toList();
+      }
+
+      RecordingsSyncPage page1;
+      try {
+        page1 = await fetchRecordingsSync(ref, limit: _coldStartFirstPageLimit);
+      } on SyncEndpointUnsupportedError {
+        _syncSupported = false;
+        final list = await container.read(listRecordingsProvider(0, limit).future);
+        if (list.any((r) => r.id.isEmpty)) {
+          throw const FormatException('Server recording has no ID');
+        }
+        _recordingsById = {for (final r in list) r.id: r};
+        _webInitialSyncDone = true;
+        return _recordingsById.values.toList();
+      }
+
+      final initialCursor = page1.cursor;
+      final seenIds = <String>{};
+      final nextMap = <String, RecordingInfo>{};
+      for (final r in page1.recordings) {
+        seenIds.add(r.id);
+        nextMap[r.id] = r;
+      }
+      _recordingsById = nextMap;
+      final page1Snapshot = _recordingsById.values.toList();
+
+      if (!page1.hasMore) {
+        _webInitialSyncDone = true;
+        await store.save(MediaSyncState(
+          scopeKey: scopeKey,
+          cursor: initialCursor.isEmpty ? null : initialCursor,
+          etag: null,
+          fsEtag: page1.fsEtag.isEmpty ? null : page1.fsEtag,
+          initialSyncComplete: true,
+        ));
+        return page1Snapshot;
+      }
+
+      handedOffToBackfill = true;
+      unawaited(Future<void>.microtask(
+        () => _finishWebBackfill(
+          scopeKey: scopeKey,
+          store: store,
+          initialCursor: initialCursor,
+          page1: page1,
+          seenIds: seenIds,
+          isTagsEpochFresh: isTagsEpochFresh,
+          syncCompleter: syncCompleter,
+        ),
+      ));
+      return page1Snapshot;
     } catch (e, s) {
       AppLoggers.media.e('Failed to load recordings from server', error: e, stackTrace: s);
       rethrow;
     } finally {
       AppLoggers.media.d('Load raw recordings from server: elapsed=${stopwatch.elapsed}');
+      if (!handedOffToBackfill) {
+        if (identical(_inFlightSync, syncCompleter.future)) {
+          _inFlightSync = null;
+        }
+        if (!syncCompleter.isCompleted) {
+          syncCompleter.complete();
+        }
+      }
     }
   }
 
-  Future<List<RecordingInfo>?> _pullFromServerNative({
-    bool Function()? shouldCommit,
+  Future<void> _finishWebBackfill({
+    required String scopeKey,
+    required MediaSyncStore store,
+    required String initialCursor,
+    required RecordingsSyncPage page1,
+    required Set<String> seenIds,
+    required bool Function() isTagsEpochFresh,
+    required Completer<void> syncCompleter,
   }) async {
-    final stopwatch = Stopwatch()..start();
+    final container = ref.container;
     try {
-      final container = ref.container;
-      final sp = await container.read(storePlacesProvider.future);
-      final recordings = await container.refresh(listRecordingsProvider(0, limit).future);
-      if (recordings.any((r) => r.id.isEmpty)) {
-        throw const FormatException('Server recording has no ID');
+      var currentPage = page1;
+      var lastFsEtag = page1.fsEtag;
+
+      while (currentPage.hasMore) {
+        if (currentPage.nextAfterCreatedAt.isEmpty || currentPage.nextAfterId.isEmpty) {
+          break;
+        }
+        currentPage = await fetchRecordingsSync(
+          ref,
+          afterCreatedAt: currentPage.nextAfterCreatedAt,
+          afterId: currentPage.nextAfterId,
+          limit: _syncPageLimit,
+        );
+        if (!ref.mounted || !isTagsEpochFresh()) return;
+
+        if (currentPage.fsEtag.isNotEmpty) {
+          lastFsEtag = currentPage.fsEtag;
+        }
+        for (final r in currentPage.recordings) {
+          seenIds.add(r.id);
+          _recordingsById[r.id] = r;
+        }
+
+        // Wait for build() to install page 1 before emitting page 2+.
+        if (!state.hasValue) {
+          try {
+            await future;
+          } catch (_) {
+            return;
+          }
+          if (!ref.mounted || !isTagsEpochFresh()) return;
+        }
+        state = AsyncValue.data(_recordingsById.values.toList());
       }
 
-      if (shouldCommit != null && !shouldCommit()) return null;
+      if (!ref.mounted || !isTagsEpochFresh()) return;
 
-      if (sp.dataDir.isNotEmpty) {
-        final recordingsDir = sp.recordings();
-        for (final recording in recordings) {
-          if (shouldCommit != null && !shouldCommit()) return null;
-          await writeLocalJson(
-            File(p.join(recordingsDir.path, recording.id)),
-            recording.toJson(),
-            flush: false,
+      final removedIds = _recordingsById.keys.where((id) => !seenIds.contains(id)).toList();
+      for (final id in removedIds) {
+        _recordingsById.remove(id);
+      }
+      _webInitialSyncDone = true;
+      await store.save(MediaSyncState(
+        scopeKey: scopeKey,
+        cursor: initialCursor.isEmpty ? null : initialCursor,
+        etag: null,
+        fsEtag: lastFsEtag.isEmpty ? null : lastFsEtag,
+        initialSyncComplete: true,
+      ));
+      if (removedIds.isNotEmpty && ref.mounted && isTagsEpochFresh()) {
+        state = AsyncValue.data(_recordingsById.values.toList());
+      }
+
+      try {
+        await container.read(tagsProvider.notifier).refreshFromServer();
+      } catch (e, s) {
+        AppLoggers.media.w('Tag catalog refresh after web backfill failed', error: e, stackTrace: s);
+      }
+    } on HttpStatusError {
+      // Already logged by fetchRecordingsSync; keep page 1 visible.
+    } catch (e, s) {
+      AppLoggers.media.e('Web progressive backfill failed', error: e, stackTrace: s);
+      try {
+        await container.read(tagsProvider.notifier).markOffline();
+      } catch (_) {
+        // Ignore if container was disposed mid-backfill.
+      }
+    } finally {
+      try {
+        while (_pendingForcedRefresh && ref.mounted) {
+          _pendingForcedRefresh = false;
+          await _runSyncPass(force: true);
+        }
+      } finally {
+        if (identical(_inFlightSync, syncCompleter.future)) {
+          _inFlightSync = null;
+        }
+        if (!syncCompleter.isCompleted) {
+          syncCompleter.complete();
+        }
+      }
+    }
+  }
+
+  /// Clears in-memory recording cache and sync flags ahead of a clean metadata
+  /// reload (`LocalDataNotifier.cleanMetadata()`).
+  void resetForCleanMetadata() {
+    _resetGeneration++;
+    _recordingsById = <String, RecordingInfo>{};
+    _syncSupported = true;
+    _webInitialSyncDone = false;
+    if (ref.mounted) {
+      state = const AsyncValue.data(<RecordingInfo>[]);
+    }
+  }
+
+  Future<void> refreshFromServer({bool force = false}) async {
+    if (_inFlightSync != null) {
+      final currentSettings = ref.read(settingsProvider).value;
+      final currentScopeKey = currentSettings != null
+          ? computeMediaSyncScopeKey(currentSettings.serverUrl, currentSettings.token)
+          : null;
+      final scopeSwitched = currentScopeKey != null &&
+          _activeScopeKey != null &&
+          currentScopeKey != _activeScopeKey;
+      if (!scopeSwitched) {
+        if (!force) {
+          return;
+        }
+        _pendingForcedRefresh = true;
+        while (_inFlightSync != null) {
+          await _inFlightSync;
+        }
+        return;
+      }
+      // Scope switched while a request to the previous server/token is still
+      // in flight: detach the stale single-flight future and start immediately.
+      _resetGeneration++;
+      _inFlightSync = null;
+      _pendingForcedRefresh = false;
+    }
+
+    final completer = Completer<void>();
+    _inFlightSync = completer.future;
+    try {
+      await _runSyncPass(force: force);
+      while (_pendingForcedRefresh && ref.mounted) {
+        _pendingForcedRefresh = false;
+        await _runSyncPass(force: true);
+      }
+    } finally {
+      if (identical(_inFlightSync, completer.future)) {
+        _inFlightSync = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }
+  }
+
+  Future<void> _runSyncPass({required bool force}) async {
+    final container = ref.container;
+    final tagsNotifier = container.read(tagsProvider.notifier);
+    final startTagEpoch = tagsNotifier.currentMutationEpoch();
+    final startGeneration = _resetGeneration;
+
+    bool isTagsEpochFresh() =>
+        tagsNotifier.currentMutationEpoch() == startTagEpoch &&
+        !tagsNotifier.hasInFlightMutation() &&
+        _resetGeneration == startGeneration;
+
+    // Ensure initial disk load has populated _recordingsById before deciding
+    // between cold start and steady-state delta sync.
+    if (!isMediaListWebPlatform() && !state.hasValue) {
+      try {
+        await future;
+      } catch (_) {
+        // Proceed with server sync even if initial disk load errored.
+      }
+    }
+
+    try {
+      final settings = await container.read(settingsProvider.future);
+      final scopeKey = computeMediaSyncScopeKey(settings.serverUrl, settings.token);
+      final store = container.read(mediaSyncStoreProvider);
+      final sp = isMediaListWebPlatform() ? null : await container.read(storePlacesProvider.future);
+
+      final storedAny = await store.loadAny();
+      final scopeChanged = (_activeScopeKey != null && _activeScopeKey != scopeKey) ||
+          (storedAny != null && storedAny.scopeKey != scopeKey);
+      if (scopeChanged) {
+        _syncSupported = true;
+        _webInitialSyncDone = false;
+        _recordingsById = <String, RecordingInfo>{};
+        await store.clear();
+        if (sp != null) {
+          _wipeRecordingsDir(sp);
+        }
+        _activeScopeKey = scopeKey;
+        if (ref.mounted && isTagsEpochFresh()) {
+          state = const AsyncValue.data(<RecordingInfo>[]);
+        }
+      } else {
+        _activeScopeKey ??= scopeKey;
+      }
+
+      if (!_syncSupported) {
+        await _runFallbackListSync(sp: sp, isTagsEpochFresh: isTagsEpochFresh);
+      } else {
+        final syncState = await store.load(scopeKey);
+        final localCacheEmpty = isMediaListWebPlatform()
+            ? !_webInitialSyncDone
+            : (sp != null && sp.dataDir.isNotEmpty && !_hasAnyRecordingFilesOnDisk(sp));
+        final needsColdStart = !syncState.initialSyncComplete ||
+            syncState.cursor == null ||
+            syncState.cursor!.isEmpty ||
+            localCacheEmpty;
+
+        if (needsColdStart) {
+          await _runColdStartSync(
+            scopeKey: scopeKey,
+            store: store,
+            sp: sp,
+            isTagsEpochFresh: isTagsEpochFresh,
+          );
+        } else {
+          await _runSteadyStateSync(
+            scopeKey: scopeKey,
+            syncState: syncState,
+            store: store,
+            sp: sp,
+            force: force,
+            isTagsEpochFresh: isTagsEpochFresh,
           );
         }
       }
 
-      if (shouldCommit != null && !shouldCommit()) return null;
-      return _readAllFromDisk(sp);
-    } catch (e, s) {
-      AppLoggers.media.e('Failed to pull recordings from server', error: e, stackTrace: s);
-      rethrow;
-    } finally {
-      AppLoggers.media.d('Pull recordings from server: elapsed=${stopwatch.elapsed}');
-    }
-  }
-
-  Future<List<RecordingInfo>?> _pullFromServerWeb({
-    bool Function()? shouldCommit,
-  }) async {
-    final stopwatch = Stopwatch()..start();
-    try {
-      final container = ref.container;
-      final recordings = await container.refresh(listRecordingsProvider(0, limit).future);
-      if (recordings.any((r) => r.id.isEmpty)) {
-        throw const FormatException('Server recording has no ID');
-      }
-      if (shouldCommit != null && !shouldCommit()) return null;
-      return recordings;
-    } catch (e, s) {
-      AppLoggers.media.e('Failed to pull recordings from server (web)', error: e, stackTrace: s);
-      rethrow;
-    } finally {
-      AppLoggers.media.d('Pull recordings from server (web): elapsed=${stopwatch.elapsed}');
-    }
-  }
-
-  Future<void> refreshFromServer() async {
-    final container = ref.container;
-    final tagsNotifier = container.read(tagsProvider.notifier);
-    final startTagEpoch = tagsNotifier.currentMutationEpoch();
-    bool isTagsEpochFresh() =>
-        tagsNotifier.currentMutationEpoch() == startTagEpoch &&
-        !tagsNotifier.hasInFlightMutation();
-
-    try {
-      final List<RecordingInfo>? newList;
-      if (isMediaListWebPlatform()) {
-        newList = await _pullFromServerWeb(shouldCommit: isTagsEpochFresh);
-      } else {
-        newList = await _pullFromServerNative(shouldCommit: isTagsEpochFresh);
-      }
-      if (newList != null && ref.mounted && isTagsEpochFresh()) {
-        state = AsyncValue.data(newList);
-      }
       // Refresh tag catalog after recordings succeed (so a 401/offline on
-      // /api/recordings never fires an extra request).
+      // /api/recordings/sync never fires an extra request).
       try {
         await container.read(tagsProvider.notifier).refreshFromServer();
       } catch (e, s) {
         AppLoggers.media.w('Tag catalog refresh after list refresh failed', error: e, stackTrace: s);
       }
     } on HttpStatusError {
-      // HTTP error (e.g., 401/500) already logged by _pullFromServer*. Keep
+      // HTTP error (e.g., 401/500) already logged by sync/list API. Keep
       // cached data without falsely marking tags offline.
-    } catch (_) {
+    } catch (e, s) {
+      AppLoggers.media.e('Failed to pull recordings from server', error: e, stackTrace: s);
       // Network/timeout/parse failure: keep cached data and mark tag catalog
       // offline so mutation controls reflect lost connectivity on native.
       try {
@@ -372,52 +723,378 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     }
   }
 
-  Future<void> upsertLocalRecording(RecordingInfo updated) async {
-    final container = ref.container;
-    if (!isMediaListWebPlatform()) {
-      final sp = await container.read(storePlacesProvider.future);
-      if (sp.dataDir.isNotEmpty) {
-        await writeLocalJson(
-          File(p.join(sp.recordings().path, updated.id)),
-          updated.toJson(),
-          flush: false,
-        );
+  Future<void> _runColdStartSync({
+    required String scopeKey,
+    required MediaSyncStore store,
+    required StorePlaces? sp,
+    required bool Function() isTagsEpochFresh,
+  }) async {
+    RecordingsSyncPage page1;
+    try {
+      page1 = await fetchRecordingsSync(ref, limit: _coldStartFirstPageLimit);
+    } on SyncEndpointUnsupportedError {
+      _syncSupported = false;
+      await _runFallbackListSync(sp: sp, isTagsEpochFresh: isTagsEpochFresh);
+      return;
+    }
+
+    if (!isTagsEpochFresh()) return;
+
+    final initialCursor = page1.cursor;
+    var lastFsEtag = page1.fsEtag;
+    final seenIds = <String>{};
+
+    await _applyColdStartPage(
+      page1.recordings,
+      seenIds: seenIds,
+      sp: sp,
+      isTagsEpochFresh: isTagsEpochFresh,
+    );
+    if (!isTagsEpochFresh()) return;
+
+    if (ref.mounted) {
+      state = AsyncValue.data(_recordingsById.values.toList());
+    }
+
+    var currentPage = page1;
+    while (currentPage.hasMore) {
+      if (currentPage.nextAfterCreatedAt.isEmpty || currentPage.nextAfterId.isEmpty) {
+        break;
+      }
+      currentPage = await fetchRecordingsSync(
+        ref,
+        afterCreatedAt: currentPage.nextAfterCreatedAt,
+        afterId: currentPage.nextAfterId,
+        limit: _syncPageLimit,
+      );
+      if (!isTagsEpochFresh()) return;
+
+      if (currentPage.fsEtag.isNotEmpty) {
+        lastFsEtag = currentPage.fsEtag;
+      }
+      await _applyColdStartPage(
+        currentPage.recordings,
+        seenIds: seenIds,
+        sp: sp,
+        isTagsEpochFresh: isTagsEpochFresh,
+      );
+      if (!isTagsEpochFresh()) return;
+
+      if (ref.mounted) {
+        state = AsyncValue.data(_recordingsById.values.toList());
       }
     }
-    if (!ref.mounted || !state.hasValue) return;
-    final current = state.requireValue;
-    var found = false;
-    final next = [
-      for (final r in current)
-        if (r.id == updated.id)
-          () {
-            found = true;
-            return updated.copyWith(hasLocalFile: updated.hasLocalFile || r.hasLocalFile);
-          }()
-        else
-          r,
-      if (!found) updated,
-    ];
-    state = AsyncValue.data(next);
+
+    if (!isTagsEpochFresh()) return;
+
+    final removedIds = _recordingsById.keys.where((id) => !seenIds.contains(id)).toList();
+    for (final id in removedIds) {
+      _recordingsById.remove(id);
+    }
+    if (sp != null && sp.dataDir.isNotEmpty) {
+      _pruneStaleRecordingFiles(sp, seenIds);
+    }
+    if (removedIds.isNotEmpty && ref.mounted && isTagsEpochFresh()) {
+      state = AsyncValue.data(_recordingsById.values.toList());
+    }
+
+    if (isMediaListWebPlatform()) {
+      _webInitialSyncDone = true;
+    }
+
+    await store.save(MediaSyncState(
+      scopeKey: scopeKey,
+      cursor: initialCursor.isEmpty ? null : initialCursor,
+      etag: null,
+      fsEtag: lastFsEtag.isEmpty ? null : lastFsEtag,
+      initialSyncComplete: true,
+    ));
+  }
+
+  Future<void> _applyColdStartPage(
+    List<RecordingInfo> recordings, {
+    required Set<String> seenIds,
+    required StorePlaces? sp,
+    required bool Function() isTagsEpochFresh,
+  }) async {
+    final mediaNames = (sp != null && recordings.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    for (final rec in recordings) {
+      if (!isTagsEpochFresh()) return;
+      seenIds.add(rec.id);
+      if (sp != null) {
+        rec.hasLocalFile = rec.files.any(mediaNames.contains);
+      }
+      final existing = _recordingsById[rec.id];
+      final needsDiskWrite = sp != null &&
+          sp.dataDir.isNotEmpty &&
+          (existing == null ||
+              !_sameRecordingJson(existing, rec) ||
+              !File(p.join(sp.recordings().path, rec.id)).existsSync());
+      _recordingsById[rec.id] = rec;
+      if (needsDiskWrite) {
+        await _writeRecordingToDisk(sp, rec);
+      }
+    }
+  }
+
+  Future<void> _runSteadyStateSync({
+    required String scopeKey,
+    required MediaSyncState syncState,
+    required MediaSyncStore store,
+    required StorePlaces? sp,
+    required bool force,
+    required bool Function() isTagsEpochFresh,
+  }) async {
+    RecordingsSyncPage page1;
+    try {
+      page1 = await fetchRecordingsSync(
+        ref,
+        since: syncState.cursor,
+        fsEtag: syncState.fsEtag,
+        limit: _syncPageLimit,
+        ifNoneMatch: syncState.etag,
+      );
+    } on SyncEndpointUnsupportedError {
+      _syncSupported = false;
+      await _runFallbackListSync(sp: sp, isTagsEpochFresh: isTagsEpochFresh);
+      return;
+    }
+
+    if (page1.notModified) {
+      if (page1.etag != null && page1.etag != syncState.etag) {
+        await store.save(syncState.copyWith(etag: page1.etag));
+      }
+      if (force) {
+        await refreshLocalFileFlags();
+      }
+      return;
+    }
+
+    final page1Cursor = page1.cursor;
+    final isSinglePage = !page1.hasMore;
+    var lastFsEtag = page1.fsEtag;
+    var lastTotalCount = page1.totalCount;
+    Set<String>? latestServerFileIds = page1.serverFileIds;
+
+    final deltaRecordings = <RecordingInfo>[...page1.recordings];
+    var currentPage = page1;
+
+    while (currentPage.hasMore) {
+      if (currentPage.nextAfterUpdatedAt.isEmpty || currentPage.nextAfterId.isEmpty) {
+        break;
+      }
+      currentPage = await fetchRecordingsSync(
+        ref,
+        since: syncState.cursor,
+        afterUpdatedAt: currentPage.nextAfterUpdatedAt,
+        afterId: currentPage.nextAfterId,
+        limit: _syncPageLimit,
+        fsEtag: syncState.fsEtag,
+      );
+      deltaRecordings.addAll(currentPage.recordings);
+      if (currentPage.fsEtag.isNotEmpty) {
+        lastFsEtag = currentPage.fsEtag;
+      }
+      lastTotalCount = currentPage.totalCount;
+      if (currentPage.serverFileIds != null) {
+        latestServerFileIds = currentPage.serverFileIds;
+      }
+    }
+
+    if (!isTagsEpochFresh()) return;
+
+    final deltaById = <String, RecordingInfo>{};
+    for (final rec in deltaRecordings) {
+      deltaById[rec.id] = rec;
+    }
+
+    final mediaNames = (sp != null && deltaById.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    var anyStateChanged = false;
+
+    for (final rec in deltaById.values) {
+      if (!isTagsEpochFresh()) return;
+      if (sp != null) {
+        rec.hasLocalFile = rec.files.any(mediaNames.contains);
+      }
+      final existing = _recordingsById[rec.id];
+      final jsonChanged = existing == null || !_sameRecordingJson(existing, rec);
+      final localFlagChanged = existing != null && existing.hasLocalFile != rec.hasLocalFile;
+      if (jsonChanged || localFlagChanged) {
+        _recordingsById[rec.id] = rec;
+        anyStateChanged = true;
+      }
+      if (sp != null && sp.dataDir.isNotEmpty && jsonChanged) {
+        await _writeRecordingToDisk(sp, rec);
+      }
+    }
+
+    if (latestServerFileIds != null) {
+      for (final entry in _recordingsById.entries.toList()) {
+        if (!isTagsEpochFresh()) return;
+        final rec = entry.value;
+        final shouldHaveFile = latestServerFileIds.contains(rec.id);
+        if (rec.hasFile != shouldHaveFile) {
+          final flipped = rec.copyWith(hasFile: shouldHaveFile);
+          _recordingsById[rec.id] = flipped;
+          anyStateChanged = true;
+          if (sp != null && sp.dataDir.isNotEmpty) {
+            await _writeRecordingToDisk(sp, flipped);
+          }
+        }
+      }
+    }
+
+    if (anyStateChanged && ref.mounted && isTagsEpochFresh()) {
+      state = AsyncValue.data(_recordingsById.values.toList());
+    }
+
+    await store.save(MediaSyncState(
+      scopeKey: scopeKey,
+      cursor: page1Cursor.isNotEmpty ? page1Cursor : syncState.cursor,
+      etag: isSinglePage ? page1.etag : null,
+      fsEtag: lastFsEtag.isNotEmpty ? lastFsEtag : syncState.fsEtag,
+      initialSyncComplete: true,
+    ));
+
+    if (lastTotalCount != _recordingsById.length) {
+      AppLoggers.media.i(
+        'Sync total_count mismatch (server=$lastTotalCount, local=${_recordingsById.length}); '
+        'running full reconciliation',
+      );
+      await store.save(MediaSyncState.empty(scopeKey));
+      if (!isTagsEpochFresh()) return;
+      await _runColdStartSync(
+        scopeKey: scopeKey,
+        store: store,
+        sp: sp,
+        isTagsEpochFresh: isTagsEpochFresh,
+      );
+      return;
+    }
+
+    if (force) {
+      await refreshLocalFileFlags();
+    }
+  }
+
+  /// Fallback for older servers returning `404` on `GET /api/recordings/sync`.
+  ///
+  /// Uses canonical JSON comparison to write ONLY new or modified files to
+  /// disk and merges in memory without calling [_readAllFromDisk].
+  Future<void> _runFallbackListSync({
+    required StorePlaces? sp,
+    required bool Function() isTagsEpochFresh,
+  }) async {
+    final container = ref.container;
+    final recordings = await container.refresh(listRecordingsProvider(0, limit).future);
+    if (recordings.any((r) => r.id.isEmpty)) {
+      throw const FormatException('Server recording has no ID');
+    }
+    if (!isTagsEpochFresh()) return;
+
+    if (isMediaListWebPlatform()) {
+      _recordingsById = {for (final r in recordings) r.id: r};
+      _webInitialSyncDone = true;
+      if (ref.mounted && isTagsEpochFresh()) {
+        state = AsyncValue.data(_recordingsById.values.toList());
+      }
+      return;
+    }
+
+    final mediaNames = (sp != null && recordings.isNotEmpty) ? _listMediaFileNames(sp) : const <String>{};
+    var anyChanged = false;
+
+    for (final rec in recordings) {
+      if (!isTagsEpochFresh()) return;
+      if (sp != null) {
+        rec.hasLocalFile = rec.files.any(mediaNames.contains);
+      }
+      final existing = _recordingsById[rec.id];
+      final jsonChanged = existing == null || !_sameRecordingJson(existing, rec);
+      final localFlagChanged = existing != null && existing.hasLocalFile != rec.hasLocalFile;
+      if (jsonChanged || localFlagChanged) {
+        _recordingsById[rec.id] = rec;
+        anyChanged = true;
+      }
+      if (sp != null && sp.dataDir.isNotEmpty && jsonChanged) {
+        await _writeRecordingToDisk(sp, rec);
+      }
+    }
+
+    if ((anyChanged || !state.hasValue) && ref.mounted && isTagsEpochFresh()) {
+      state = AsyncValue.data(_recordingsById.values.toList());
+    }
+  }
+
+  Future<void> upsertLocalRecording(
+    RecordingInfo updated, {
+    bool persistToDisk = true,
+  }) async {
+    final container = ref.container;
+    StorePlaces? sp;
+    if (!isMediaListWebPlatform()) {
+      final resolvedSp = await container.read(storePlacesProvider.future);
+      sp = resolvedSp;
+      if (persistToDisk && resolvedSp.dataDir.isNotEmpty) {
+        await _writeRecordingToDisk(resolvedSp, updated);
+      }
+    }
+    if (!ref.mounted) return;
+    if (!state.hasValue) {
+      try {
+        await future;
+      } catch (_) {
+        return;
+      }
+      if (!ref.mounted || !state.hasValue) return;
+    }
+    final existing = _recordingsById[updated.id];
+    var hasLocal = updated.hasLocalFile || (existing?.hasLocalFile ?? false);
+    if (!hasLocal && sp != null && sp.mediaDir.isNotEmpty && updated.files.isNotEmpty) {
+      final mediaDirPath = sp.media().path;
+      hasLocal = updated.files.any((f) => File(p.join(mediaDirPath, f)).existsSync());
+    }
+    final merged = updated.copyWith(hasLocalFile: hasLocal);
+    _recordingsById[merged.id] = merged;
+    state = AsyncValue.data(_recordingsById.values.toList());
+  }
+
+  /// Re-evaluates `hasLocalFile` across cached recordings by listing `sp.media()`
+  /// once and emitting a new state only if at least one flag changed.
+  Future<void> refreshLocalFileFlags() async {
+    if (isMediaListWebPlatform()) return;
+    final container = ref.container;
+    final sp = await container.read(storePlacesProvider.future);
+    if (!ref.mounted) return;
+    if (!state.hasValue) {
+      try {
+        await future;
+      } catch (_) {
+        return;
+      }
+      if (!ref.mounted || !state.hasValue) return;
+    }
+    final mediaNames = _listMediaFileNames(sp);
+    var anyChanged = false;
+    for (final entry in _recordingsById.entries.toList()) {
+      final rec = entry.value;
+      final hasLocal = rec.files.any(mediaNames.contains);
+      if (rec.hasLocalFile != hasLocal) {
+        _recordingsById[entry.key] = rec.copyWith(hasLocalFile: hasLocal);
+        anyChanged = true;
+      }
+    }
+    if (anyChanged && ref.mounted) {
+      state = AsyncValue.data(_recordingsById.values.toList());
+    }
   }
 
   void updateRecordingTagsInMemory(String recordingId, List<TagRef> tags) {
     if (!ref.mounted || !state.hasValue) return;
-    final current = state.requireValue;
-    var anyChanged = false;
-    final next = [
-      for (final r in current)
-        if (r.id == recordingId)
-          () {
-            anyChanged = true;
-            return r.copyWith(tags: tags);
-          }()
-        else
-          r,
-    ];
-    if (anyChanged) {
-      state = AsyncValue.data(next);
-    }
+    final existing = _recordingsById[recordingId];
+    if (existing == null) return;
+    _recordingsById[recordingId] = existing.copyWith(tags: tags);
+    state = AsyncValue.data(_recordingsById.values.toList());
   }
 
   bool transformRecordingTagsInMemory(
@@ -425,26 +1102,13 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
     List<TagRef> Function(List<TagRef> existing) transform,
   ) {
     if (!ref.mounted || !state.hasValue) return false;
-    final current = state.requireValue;
-    var anyChanged = false;
-    final next = [
-      for (final r in current)
-        if (r.id == recordingId)
-          () {
-            final updatedTags = transform(r.tags);
-            if (!listEquals(r.tags, updatedTags)) {
-              anyChanged = true;
-              return r.copyWith(tags: updatedTags);
-            }
-            return r;
-          }()
-        else
-          r,
-    ];
-    if (anyChanged) {
-      state = AsyncValue.data(next);
-    }
-    return anyChanged;
+    final existing = _recordingsById[recordingId];
+    if (existing == null) return false;
+    final updatedTags = transform(existing.tags);
+    if (listEquals(existing.tags, updatedTags)) return false;
+    _recordingsById[recordingId] = existing.copyWith(tags: updatedTags);
+    state = AsyncValue.data(_recordingsById.values.toList());
+    return true;
   }
 
   Future<void> applyTagRename(String tagId, String newName) async {
@@ -453,24 +1117,20 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
     void applyInMemory() {
       if (!ref.mounted || !state.hasValue) return;
-      final current = state.requireValue;
       var anyChanged = false;
-      final next = [
-        for (final r in current)
-          if (r.tags.any((t) => t.id == tagId && t.name != newName))
-            () {
-              anyChanged = true;
-              affectedIds.add(r.id);
-              final updatedTags = [
-                for (final t in r.tags) t.id == tagId ? TagRef(id: tagId, name: newName) : t,
-              ]..sort((a, b) => TagNameValidator.compareNames(a.name, b.name));
-              return r.copyWith(tags: updatedTags);
-            }()
-          else
-            r,
-      ];
+      for (final entry in _recordingsById.entries.toList()) {
+        final r = entry.value;
+        if (r.tags.any((t) => t.id == tagId && t.name != newName)) {
+          anyChanged = true;
+          affectedIds.add(r.id);
+          final updatedTags = [
+            for (final t in r.tags) t.id == tagId ? TagRef(id: tagId, name: newName) : t,
+          ]..sort((a, b) => TagNameValidator.compareNames(a.name, b.name));
+          _recordingsById[r.id] = r.copyWith(tags: updatedTags);
+        }
+      }
       if (anyChanged) {
-        state = AsyncValue.data(next);
+        state = AsyncValue.data(_recordingsById.values.toList());
       }
     }
 
@@ -503,8 +1163,8 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       }
     }
 
-    // Re-reconcile in-memory raw list in case an invalidation reloaded pre-rename
-    // disk files while the loop above was running.
+    // Re-reconcile in-memory raw list in case an update landed while disk files
+    // were being rewritten.
     applyInMemory();
 
     for (final recId in affectedIds) {
@@ -527,21 +1187,17 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
 
     void applyInMemory() {
       if (!ref.mounted || !state.hasValue) return;
-      final current = state.requireValue;
       var anyChanged = false;
-      final next = [
-        for (final r in current)
-          if (r.tags.any((t) => tagIds.contains(t.id)))
-            () {
-              anyChanged = true;
-              affectedIds.add(r.id);
-              return r.copyWith(tags: r.tags.where((t) => !tagIds.contains(t.id)).toList());
-            }()
-          else
-            r,
-      ];
+      for (final entry in _recordingsById.entries.toList()) {
+        final r = entry.value;
+        if (r.tags.any((t) => tagIds.contains(t.id))) {
+          anyChanged = true;
+          affectedIds.add(r.id);
+          _recordingsById[r.id] = r.copyWith(tags: r.tags.where((t) => !tagIds.contains(t.id)).toList());
+        }
+      }
       if (anyChanged) {
-        state = AsyncValue.data(next);
+        state = AsyncValue.data(_recordingsById.values.toList());
       }
     }
 
@@ -572,8 +1228,8 @@ class RawMediaListNotifier extends _$RawMediaListNotifier {
       }
     }
 
-    // Re-reconcile in-memory raw list in case an invalidation reloaded pre-delete
-    // disk files while the loop above was running.
+    // Re-reconcile in-memory raw list in case an update landed while disk files
+    // were being rewritten.
     applyInMemory();
 
     for (final recId in affectedIds) {
@@ -627,7 +1283,7 @@ class MediaListNotifier extends _$MediaListNotifier {
     );
     final filter = ref.watch(mediaListFilterProvider);
 
-    final raw = rawAsync.hasValue
+    final raw = (rawAsync.hasValue && !rawAsync.isLoading)
         ? rawAsync.requireValue
         : await ref.watch(rawMediaListProvider.future);
     final selected = selectedAsync.hasValue
@@ -659,8 +1315,8 @@ class MediaListNotifier extends _$MediaListNotifier {
 
   Future<List<RecordingInfo>> allFromDisk() => ref.read(rawMediaListProvider.future);
 
-  Future<void> refreshFromServer() async {
-    await ref.read(rawMediaListProvider.notifier).refreshFromServer();
+  Future<void> refreshFromServer({bool force = false}) async {
+    await ref.read(rawMediaListProvider.notifier).refreshFromServer(force: force);
     if (ref.mounted) {
       await future;
     }

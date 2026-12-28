@@ -50,7 +50,7 @@ final class RecordingNotifierProvider
   }
 }
 
-String _$recordingNotifierHash() => r'6eee532fdf3ba561f93ecd14db162fa3416f4e10';
+String _$recordingNotifierHash() => r'86a64c6f6b7d1854bbb06c39a82d0ea553a93be9';
 
 final class RecordingNotifierFamily extends $Family
     with
