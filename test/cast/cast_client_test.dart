@@ -649,5 +649,167 @@ void main() {
         CastErrorKind.takenOver,
       );
     });
+
+    test('joinDefaultReceiverIfRunning rejoins running CC1AD845 without LAUNCH and handles percent-encoded contentId', () async {
+      final transport = FakeCastTransport();
+      final client = CastClient(
+        transport: transport,
+        senderId: 'sender-rejoin',
+        heartbeatInterval: const Duration(minutes: 5),
+        heartbeatTimeout: const Duration(minutes: 10),
+      );
+      final events = <CastClientEvent>[];
+      final sub = client.events.listen(events.add);
+
+      const originalUrl = 'https://ilovlya.space/files/movie%20%281-5%29.mp4';
+      const receiverReportedUrl = 'https://ilovlya.space/files/movie (1-5).mp4';
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: client.senderId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's-live', 'transportId': 't-live'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: 't-live',
+            destinationId: client.senderId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {
+                  'mediaSessionId': 77,
+                  'playerState': 'PLAYING',
+                  'currentTime': 345.0,
+                  'media': {'contentId': receiverReportedUrl, 'duration': 3600.0},
+                },
+              ],
+            },
+          );
+        }
+      };
+
+      await client.connect();
+      expect(client.hasRunningDefaultReceiver, isTrue);
+
+      final joined = await client.joinDefaultReceiverIfRunning(expectedContentUrl: originalUrl);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(joined, isTrue);
+      expect(client.isClosed, isFalse);
+      expect(client.mediaSessionId, 77);
+      expect(transport.sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+      expect(
+        transport.sent.any((m) => m.destinationId == 't-live' && m.decodeJsonPayload()?['type'] == 'CONNECT'),
+        isTrue,
+      );
+      final mediaEvent = events.whereType<CastMediaStatusEvent>().single;
+      expect(mediaEvent.playerState, 'PLAYING');
+      expect(mediaEvent.currentTime, 345.0);
+      expect(events.whereType<CastDisconnectedEvent>(), isEmpty);
+
+      await client.disconnect(stopApp: false);
+      await sub.cancel();
+    });
+
+    test('joinDefaultReceiverIfRunning returns false when CC1AD845 is not running', () async {
+      final transport = FakeCastTransport();
+      final client = CastClient(
+        transport: transport,
+        senderId: 'sender-no-app',
+        heartbeatInterval: const Duration(minutes: 5),
+        heartbeatTimeout: const Duration(minutes: 10),
+      );
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        if (msg.namespace == castNamespaceReceiver && json['type'] == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: client.senderId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': json['requestId'],
+              'status': {
+                'applications': [
+                  {'appId': 'E8C28D3C', 'displayName': 'Backdrop', 'isIdleScreen': true},
+                ],
+              },
+            },
+          );
+        }
+      };
+
+      await client.connect();
+      expect(client.hasRunningDefaultReceiver, isFalse);
+      expect(await client.joinDefaultReceiverIfRunning(expectedContentUrl: 'https://ilovlya.space/a.mp4'), isFalse);
+      expect(transport.sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+
+      await client.disconnect(stopApp: false);
+    });
+
+    test('pauseHeartbeat suppresses watchdog across sleep and resumeHeartbeat restores liveness monitoring', () async {
+      final transport = FakeCastTransport();
+      var now = DateTime(2026, 12, 28, 12, 0, 0);
+      final client = CastClient(
+        transport: transport,
+        senderId: 'sender-sleep-hb',
+        heartbeatInterval: const Duration(milliseconds: 25),
+        heartbeatTimeout: const Duration(milliseconds: 70),
+        clock: () => now,
+      );
+      final disconnected = Completer<CastDisconnectedEvent>();
+      client.events.where((e) => e is CastDisconnectedEvent).cast<CastDisconnectedEvent>().listen((e) {
+        if (!disconnected.isCompleted) disconnected.complete(e);
+      });
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        if (json['type'] == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: client.senderId,
+            namespace: castNamespaceReceiver,
+            payload: {'type': 'RECEIVER_STATUS', 'requestId': json['requestId'], 'status': {}},
+          );
+        }
+      };
+
+      await client.connect();
+      client.pauseHeartbeat();
+
+      // Advance clock far past heartbeatTimeout while paused — must NOT disconnect.
+      now = now.add(const Duration(minutes: 10));
+      await Future<void>.delayed(const Duration(milliseconds: 110));
+      expect(client.isClosed, isFalse);
+      expect(disconnected.isCompleted, isFalse);
+
+      // Resuming resets _lastInboundAt to current clock and re-enables watchdog.
+      client.resumeHeartbeat();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(client.isClosed, isFalse);
+
+      // Now advancing past timeout triggers disconnect as expected.
+      now = now.add(const Duration(seconds: 30));
+      final ev = await disconnected.future.timeout(const Duration(seconds: 1));
+      expect(ev.error, CastErrorKind.connectionLost);
+      expect(client.isClosed, isTrue);
+    });
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ilovlya/src/api/api_riverpod.dart';
 import 'package:ilovlya/src/api/recording_riverpod.dart';
@@ -454,6 +455,550 @@ void main() {
       expect(st.errorDetails, 'Simulated transport write failure');
 
       await notifier.disconnect();
+    });
+
+    test('polls GET_STATUS during BUFFERING until PLAYING arrives and allows togglePlayPause while buffering', () async {
+      final transport = FakeCastTransport();
+      var mediaGetStatusCount = 0;
+      var receiverIsPlaying = false;
+
+      transport.onSend = (msg) {
+        final json = msg.decodeJsonPayload()!;
+        final type = json['type'];
+        final reqId = json['requestId'];
+        if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+          transport.receiveJson(
+            sourceId: castReceiverDestinationId,
+            destinationId: msg.sourceId,
+            namespace: castNamespaceReceiver,
+            payload: {
+              'type': 'RECEIVER_STATUS',
+              'requestId': reqId,
+              'status': {
+                'applications': [
+                  {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                ],
+              },
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+          transport.receiveJson(
+            sourceId: 't1',
+            destinationId: msg.sourceId,
+            namespace: castNamespaceMedia,
+            payload: {
+              'type': 'MEDIA_STATUS',
+              'requestId': reqId,
+              'status': [
+                {
+                  'mediaSessionId': 11,
+                  'playerState': 'BUFFERING',
+                  'currentTime': 90.0,
+                  'media': {'contentId': download.url, 'duration': 600.0},
+                },
+              ],
+            },
+          );
+        } else if (msg.namespace == castNamespaceMedia && type == 'GET_STATUS') {
+          mediaGetStatusCount++;
+          if (receiverIsPlaying) {
+            transport.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': reqId,
+                'status': [
+                  {'mediaSessionId': 11, 'playerState': 'PLAYING', 'currentTime': 93.0},
+                ],
+              },
+            );
+          } else {
+            transport.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': reqId,
+                'status': [
+                  {'mediaSessionId': 11, 'playerState': 'BUFFERING', 'currentTime': 90.0},
+                ],
+              },
+            );
+          }
+        }
+      };
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(milliseconds: 25)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async => transport),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 90),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(chromecastSessionProvider).phase, CastPlaybackPhase.buffering);
+
+      // Tapping play/pause while stuck in buffering sends PAUSE + GET_STATUS.
+      await notifier.togglePlayPause();
+      expect(transport.sent.any((m) => m.decodeJsonPayload()?['type'] == 'PAUSE'), isTrue);
+
+      // Once receiver starts playing without pushing an unsolicited event, polling picks it up.
+      receiverIsPlaying = true;
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+
+      final afterPoll = container.read(chromecastSessionProvider);
+      expect(mediaGetStatusCount, greaterThanOrEqualTo(2));
+      expect(afterPoll.phase, CastPlaybackPhase.playing);
+      expect(afterPoll.isPlaying, isTrue);
+      expect(afterPoll.position, const Duration(seconds: 93));
+
+      await notifier.disconnect();
+    });
+
+    test('sleep/wake reconnects and rejoins running CC1AD845 without LAUNCH or connectionLost notice', () async {
+      final transports = <FakeCastTransport>[];
+
+      FakeCastTransport createTransport({required double mediaTime}) {
+        final t = FakeCastTransport();
+        t.onSend = (msg) {
+          final json = msg.decodeJsonPayload()!;
+          final type = json['type'];
+          final reqId = json['requestId'];
+          if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+            t.receiveJson(
+              sourceId: castReceiverDestinationId,
+              destinationId: msg.sourceId,
+              namespace: castNamespaceReceiver,
+              payload: {
+                'type': 'RECEIVER_STATUS',
+                'requestId': reqId,
+                'status': {
+                  'applications': [
+                    {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                  ],
+                  'volume': {'controlType': 'attenuation', 'level': 0.7, 'muted': false, 'stepInterval': 0.05},
+                },
+              },
+            );
+          } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+            t.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': reqId,
+                'status': [
+                  {
+                    'mediaSessionId': 11,
+                    'playerState': 'PLAYING',
+                    'currentTime': mediaTime,
+                    'media': {'contentId': download.url, 'duration': 600.0},
+                  },
+                ],
+              },
+            );
+          } else if (msg.namespace == castNamespaceMedia && type == 'GET_STATUS') {
+            t.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': reqId,
+                'status': [
+                  {
+                    'mediaSessionId': 11,
+                    'playerState': 'PLAYING',
+                    'currentTime': mediaTime,
+                    'media': {'contentId': download.url, 'duration': 600.0},
+                  },
+                ],
+              },
+            );
+          }
+        };
+        transports.add(t);
+        return t;
+      }
+
+      var connectCount = 0;
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async {
+            connectCount++;
+            return createTransport(mediaTime: connectCount == 1 ? 100.0 : 310.0);
+          }),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 100),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(chromecastSessionProvider).isPlaying, isTrue);
+
+      // Phone locks / goes to sleep; OS closes the TLS socket while TV keeps playing.
+      await notifier.handleAppLifecycleState(AppLifecycleState.paused);
+      await transports.first.close();
+      await Future<void>.delayed(Duration.zero);
+
+      final whileAsleep = container.read(chromecastSessionProvider);
+      expect(whileAsleep.isConnected, isTrue);
+      expect(whileAsleep.controlsRecording('rec-1'), isTrue);
+      expect(whileAsleep.terminalNotice, isNull);
+
+      // Phone wakes up -> reconnects, joins running CC1AD845 without LAUNCH, syncs live position 310s.
+      await notifier.handleAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      final afterWake = container.read(chromecastSessionProvider);
+      expect(connectCount, 2);
+      expect(afterWake.isConnected, isTrue);
+      expect(afterWake.isPlaying, isTrue);
+      expect(afterWake.position, const Duration(seconds: 310));
+      expect(afterWake.terminalNotice, isNull);
+      expect(transports[1].sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+
+      await notifier.disconnect();
+    });
+
+    test('resume probes live socket and reconnects transparently if probe fails', () async {
+      var connectCount = 0;
+      var failFirstProbe = false;
+      final transports = <FakeCastTransport>[];
+
+      FakeCastTransport createTransport({required bool isFirst}) {
+        final t = FakeCastTransport();
+        t.onSend = (msg) {
+          final json = msg.decodeJsonPayload()!;
+          final type = json['type'];
+          final reqId = json['requestId'];
+          if (isFirst && failFirstProbe && msg.namespace == castNamespaceMedia && type == 'GET_STATUS') {
+            throw StateError('Broken pipe after sleep');
+          }
+          if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+            t.receiveJson(
+              sourceId: castReceiverDestinationId,
+              destinationId: msg.sourceId,
+              namespace: castNamespaceReceiver,
+              payload: {
+                'type': 'RECEIVER_STATUS',
+                'requestId': reqId,
+                'status': {
+                  'applications': [
+                    {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                  ],
+                },
+              },
+            );
+          } else if (msg.namespace == castNamespaceMedia && (type == 'LOAD' || type == 'GET_STATUS')) {
+            t.receiveJson(
+              sourceId: 't1',
+              destinationId: msg.sourceId,
+              namespace: castNamespaceMedia,
+              payload: {
+                'type': 'MEDIA_STATUS',
+                'requestId': reqId,
+                'status': [
+                  {
+                    'mediaSessionId': 11,
+                    'playerState': 'PLAYING',
+                    'currentTime': isFirst ? 50.0 : 180.0,
+                    'media': {'contentId': download.url, 'duration': 600.0},
+                  },
+                ],
+              },
+            );
+          }
+        };
+        transports.add(t);
+        return t;
+      }
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async {
+            connectCount++;
+            return createTransport(isFirst: connectCount == 1);
+          }),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 50),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.handleAppLifecycleState(AppLifecycleState.paused);
+      // Socket did not emit EOF yet, but the next write fails on resume.
+      failFirstProbe = true;
+      await notifier.handleAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      final st = container.read(chromecastSessionProvider);
+      expect(connectCount, 2);
+      expect(st.isConnected, isTrue);
+      expect(st.isPlaying, isTrue);
+      expect(st.position, const Duration(seconds: 180));
+      expect(st.terminalNotice, isNull);
+      expect(transports[1].sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+
+      await notifier.disconnect();
+    });
+
+    test('resume disconnects with takenOver when CC1AD845 is no longer running on TV', () async {
+      var connectCount = 0;
+      final transports = <FakeCastTransport>[];
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async {
+            connectCount++;
+            final t = FakeCastTransport();
+            final isFirst = connectCount == 1;
+            t.onSend = (msg) {
+              final json = msg.decodeJsonPayload()!;
+              final type = json['type'];
+              final reqId = json['requestId'];
+              if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+                t.receiveJson(
+                  sourceId: castReceiverDestinationId,
+                  destinationId: msg.sourceId,
+                  namespace: castNamespaceReceiver,
+                  payload: {
+                    'type': 'RECEIVER_STATUS',
+                    'requestId': reqId,
+                    'status': {
+                      'applications': isFirst
+                          ? [
+                              {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                            ]
+                          : [
+                              {'appId': '233637DE', 'displayName': 'YouTube', 'sessionId': 'yt-1', 'transportId': 'yt-t'},
+                            ],
+                    },
+                  },
+                );
+              } else if (msg.namespace == castNamespaceMedia && type == 'LOAD') {
+                t.receiveJson(
+                  sourceId: 't1',
+                  destinationId: msg.sourceId,
+                  namespace: castNamespaceMedia,
+                  payload: {
+                    'type': 'MEDIA_STATUS',
+                    'requestId': reqId,
+                    'status': [
+                      {
+                        'mediaSessionId': 11,
+                        'playerState': 'PLAYING',
+                        'currentTime': 60.0,
+                        'media': {'contentId': download.url, 'duration': 600.0},
+                      },
+                    ],
+                  },
+                );
+              }
+            };
+            transports.add(t);
+            return t;
+          }),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 60),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.handleAppLifecycleState(AppLifecycleState.paused);
+      await transports.first.close();
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.handleAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      final st = container.read(chromecastSessionProvider);
+      expect(st.isConnected, isFalse);
+      expect(st.terminalNotice, CastErrorKind.takenOver);
+      expect(transports[1].sent.any((m) => m.decodeJsonPayload()?['type'] == 'LAUNCH'), isFalse);
+    });
+
+    test('resume disconnects with connectionLost when TV is unreachable on reconnect', () async {
+      var connectCount = 0;
+      late FakeCastTransport firstTransport;
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async {
+            connectCount++;
+            if (connectCount > 1) {
+              throw StateError('Host unreachable');
+            }
+            firstTransport = makeResponsiveTransport();
+            return firstTransport;
+          }),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: Duration.zero,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.handleAppLifecycleState(AppLifecycleState.paused);
+      await firstTransport.close();
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.handleAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      final st = container.read(chromecastSessionProvider);
+      expect(st.isConnected, isFalse);
+      expect(st.terminalNotice, CastErrorKind.connectionLost);
+    });
+
+    test('foreground transient drop auto-reconnects once and falls back to connectionLost on immediate repeat drop', () async {
+      var now = DateTime(2026, 12, 28, 15, 0, 0);
+      var connectCount = 0;
+      final transports = <FakeCastTransport>[];
+
+      final container = createTestProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(() => _TestSettings(Settings())),
+          recordingProvider('rec-1').overrideWith(() => _StubRecording(recording)),
+          castClockProvider.overrideWithValue(() => now),
+          castPollIntervalProvider.overrideWithValue(const Duration(minutes: 5)),
+          castTransportConnectorProvider.overrideWithValue((host, port, {timeout = defaultCastConnectTimeout}) async {
+            connectCount++;
+            final t = FakeCastTransport();
+            t.onSend = (msg) {
+              final json = msg.decodeJsonPayload()!;
+              final type = json['type'];
+              final reqId = json['requestId'];
+              if (msg.namespace == castNamespaceReceiver && type == 'GET_STATUS') {
+                t.receiveJson(
+                  sourceId: castReceiverDestinationId,
+                  destinationId: msg.sourceId,
+                  namespace: castNamespaceReceiver,
+                  payload: {
+                    'type': 'RECEIVER_STATUS',
+                    'requestId': reqId,
+                    'status': {
+                      'applications': [
+                        {'appId': defaultMediaReceiverAppId, 'sessionId': 's1', 'transportId': 't1'},
+                      ],
+                    },
+                  },
+                );
+              } else if (msg.namespace == castNamespaceMedia && (type == 'LOAD' || type == 'GET_STATUS')) {
+                t.receiveJson(
+                  sourceId: 't1',
+                  destinationId: msg.sourceId,
+                  namespace: castNamespaceMedia,
+                  payload: {
+                    'type': 'MEDIA_STATUS',
+                    'requestId': reqId,
+                    'status': [
+                      {
+                        'mediaSessionId': 11,
+                        'playerState': 'PLAYING',
+                        'currentTime': 120.0,
+                        'media': {'contentId': download.url, 'duration': 600.0},
+                      },
+                    ],
+                  },
+                );
+              }
+            };
+            transports.add(t);
+            return t;
+          }),
+          putPositionProvider.overrideWith((ref, args) async {}),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsProvider.future);
+
+      final notifier = container.read(chromecastSessionProvider.notifier);
+      await notifier.castRecording(
+        device: device,
+        recording: recording,
+        download: download,
+        startPosition: const Duration(seconds: 120),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // First foreground drop recovers transparently.
+      await transports[0].close();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(connectCount, 2);
+      expect(container.read(chromecastSessionProvider).isConnected, isTrue);
+      expect(container.read(chromecastSessionProvider).isPlaying, isTrue);
+      expect(container.read(chromecastSessionProvider).terminalNotice, isNull);
+
+      // Immediate second drop within cooldown reports connectionLost instead of looping.
+      now = now.add(const Duration(seconds: 1));
+      await transports[1].close();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(connectCount, 2);
+      expect(container.read(chromecastSessionProvider).isConnected, isFalse);
+      expect(container.read(chromecastSessionProvider).terminalNotice, CastErrorKind.connectionLost);
     });
   });
 }
