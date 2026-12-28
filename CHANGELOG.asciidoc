@@ -9,6 +9,12 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.18.1] - 2026-12-28
+
+.Fixed
+- Chromecast play/pause state after starting playback: keeps `GET_STATUS` polling active during `BUFFERING` and `loading` (with a 1 s follow-up check) and handles `togglePlayPause()` while buffering so the play arrow reliably switches to pause once video begins playing (#248)
+- Chromecast session continuity across device sleep: suspends heartbeat timers when the app is paused or hidden, retains the bound session if the OS closes the TLS socket during sleep, and transparently reconnects and rejoins the running `CC1AD845` receiver without `LAUNCH` on resume (plus percent-encoding tolerant `contentId` matching and single cooldown-guarded auto-reconnect on foreground drops) (#248)
+
 == [3.18.0] - 2026-12-28
 
 .Added
