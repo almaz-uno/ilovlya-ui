@@ -9,6 +9,11 @@ The format is based on https://keepachangelog.com/[Keep a Changelog], and this p
 
 == [Unreleased]
 
+== [3.18.2] - 2026-12-28
+
+.Fixed
+- Chromecast seek during buffering and stalled-seek recovery: allows `seek()` while in `BUFFERING` (so consecutive rewinds and retries are not dropped) and adds a 10 s seek-stall watchdog that transparently reloads the active media on the existing `CC1AD845` session via `LOAD(currentTime: target, autoplay: !wasPaused)` when `CrKey/1.56` deadlocks in `BUFFERING` after seeking backwards in progressive fragmented MP4 (#250)
+
 == [3.18.1] - 2026-12-28
 
 .Fixed
