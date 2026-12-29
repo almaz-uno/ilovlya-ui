@@ -88,7 +88,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     dir = Directory.systemTemp.createTempSync('media_list_polling');
     server = _Server();
-    mediaListPlayerPlaying = () => false;
   });
   tearDown(() => dir.deleteSync(recursive: true));
 

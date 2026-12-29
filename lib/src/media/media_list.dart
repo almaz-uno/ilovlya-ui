@@ -26,7 +26,6 @@ import 'intents.dart';
 import 'media_add.dart';
 import 'media_details.dart';
 import 'media_filter_bar.dart';
-import 'media_kit/audio_handler.dart';
 
 String mediaListErrorMessage(AppLocalizations l10n, Object? error) {
   if (error is HttpStatusError && error.statusCode == HttpStatus.unauthorized) {
@@ -90,10 +89,6 @@ class _ThumbnailPlaceholder extends StatelessWidget {
   }
 }
 
-/// Whether the player plays: the list is not pulled meanwhile. Tests replace it, the player needing media_kit.
-@visibleForTesting
-bool Function() mediaListPlayerPlaying = () => MKPlayerHandler.player.state.playing;
-
 class MediaListViewRiverpod extends ConsumerStatefulWidget {
   const MediaListViewRiverpod({super.key});
 
@@ -127,10 +122,6 @@ class _MediaListViewRiverpodState extends ConsumerState<MediaListViewRiverpod> {
 
     _updatePullSubs = Stream.periodic(_updatePullPeriod).listen((event) {
       if (!ref.read(serverAccessProvider).canPoll) return;
-      if (mediaListPlayerPlaying()) {
-        AppLoggers.ui.d('Skip pull list while playing');
-        return;
-      }
       _refreshList();
       ref.invalidate(getTenantProvider);
     });
