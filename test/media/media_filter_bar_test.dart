@@ -72,10 +72,6 @@ class _Tags extends TagsNotifier {
 }
 
 void main() {
-  setUp(() {
-    mediaListPlayerPlaying = () => false;
-  });
-
   const mediaListApp = MaterialApp(
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
